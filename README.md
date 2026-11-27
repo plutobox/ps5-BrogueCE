@@ -71,17 +71,15 @@ Brogue supports some command-line options; run `brogue --help` for more info.
 (On Windows, if you want to see output in the command prompt, use
 `brogue-cmd.bat`.)
 
-### Optional desktop audio
+### Desktop audio
 
-The Linux and Windows builds can loop the SPEAK v27 intro music and play a
-sound when an item enters your pack. Download the original [SPEAK v27 ZIP][speak-v27]
-and run the installer from the extracted Brogue CE artifact using Python 3.
+The Linux and Windows GitHub Actions builds include the SPEAK v27 intro music
+and item pickup sound. To disable audio, move the WAV files out of
+`assets/audio` on Windows or `bin/assets/audio` on Linux before launching the
+game. Move just `bkg_intro.wav` to mute the music or just `act_pickup.wav` to
+mute the pickup sound.
 
-    python install-brogue-audio.py /path/to/Brogue174-SPEAKv27.zip
-
-Use `python3` if that is how Python is installed on your system. The installer
-verifies the ZIP and copies the two WAV files into the game's `assets/audio`
-directory. Remove those WAV files to turn audio off. In a source checkout, run
+For a source build, download the [SPEAK v27 ZIP][speak-v27] and run
 
     python3 tools/install-brogue-audio.py /path/to/Brogue174-SPEAKv27.zip bin
 
