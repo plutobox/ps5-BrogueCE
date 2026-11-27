@@ -889,7 +889,6 @@ void pickUpItemAt(pos loc) {
         }
 
         theItem = addItemToPack(theItem);
-        playItemPickupSound();
 
         itemName(theItem, buf2, true, true, NULL); // include suffix, article
 

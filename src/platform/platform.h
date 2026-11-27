@@ -84,9 +84,6 @@ struct brogueConsole {
     very start of the program, even before .gameLoop, to set the initial value.
     */
     enum graphicsModes (*setGraphicsMode)(enum graphicsModes mode);
-
-    void (*playPickupSound)(void);
-    void (*updateAudioSettings)(void);
 };
 
 // defined in platform

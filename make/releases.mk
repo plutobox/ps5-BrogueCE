@@ -13,7 +13,7 @@ endef
 # Flatten bin/ in the Windows archive
 BrogueCE-windows:
 	$(make_release_base)
-	cp -r $(common_bin) bin/brogue.exe bin/brogue-cmd.bat $@
+	cp -r $(common_bin) bin/{brogue.exe,brogue-cmd.bat} $@
 
 BrogueCE-macos:
 	$(make_release_base)

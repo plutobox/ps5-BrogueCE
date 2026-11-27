@@ -71,17 +71,6 @@ Brogue supports some command-line options; run `brogue --help` for more info.
 (On Windows, if you want to see output in the command prompt, use
 `brogue-cmd.bat`.)
 
-### Desktop audio
-
-The Linux and Windows GitHub Actions builds include the SPEAK v27 intro music
-and item pickup sound. Open the in-game **Menu** to toggle **Music** and
-**Sound effects** independently. Brogue remembers both settings between sessions.
-
-For a source build, download the [SPEAK v27 ZIP][speak-v27] and run
-
-    python3 tools/install-brogue-audio.py /path/to/Brogue174-SPEAKv27.zip bin
-
-[speak-v27]: https://sourceforge.net/projects/brogueaudio/files/Brogue-SPEAK/Brogue174-SPEAKv27.zip/download
 
 Contributing
 ------------

@@ -243,12 +243,6 @@ boolean pauseForMilliseconds(short milliseconds, PauseBehavior behavior) {
     return currentConsole.pauseForMilliseconds(milliseconds, behavior);
 }
 
-void playItemPickupSound(void) {
-    if (currentConsole.playPickupSound && !rogue.playbackFastForward) {
-        currentConsole.playPickupSound();
-    }
-}
-
 void notifyEvent(short eventId, int data1, int data2, const char *str1, const char *str2) {
     if (currentConsole.notifyEvent) {
         currentConsole.notifyEvent(eventId, data1, data2, str1, str2);

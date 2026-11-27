@@ -5,9 +5,6 @@ on:
     branches:
     - '**'
 
-env:
-  BROGUE_AUDIO_URL: https://downloads.sourceforge.net/project/brogueaudio/Brogue-SPEAK/Brogue174-SPEAKv27.zip
-
 jobs:
 
   linux:
@@ -23,15 +20,11 @@ jobs:
 
     - name: "Compile"
       run: |
-        make bin/brogue bin/brogue-audio-test
+        make bin/brogue
 
     - name: "Create artifact"
       run: |
         make BrogueCE-linux
-        archive="$RUNNER_TEMP/Brogue174-SPEAKv27.zip"
-        curl -fLsS --retry 2 --connect-timeout 20 --max-time 900 "$BROGUE_AUDIO_URL" -o "$archive"
-        python3 tools/install-brogue-audio.py "$archive" BrogueCE-linux/bin
-        ./bin/brogue-audio-test BrogueCE-linux/bin
         tar -czvf BrogueCE-linux-x86_64.tar.gz BrogueCE-linux
 
     - name: "Upload artifact"
@@ -55,22 +48,13 @@ jobs:
       shell: powershell
       run: |
         $env:path = $env:path + ";" + (Join-Path $pwd.Drive.Root "opt/local/x86_64-w64-mingw32/bin")
-        mingw32-make SDL_CONFIG='sdl2-config --prefix=/opt/local/x86_64-w64-mingw32' SYSTEM=WINDOWS CC=gcc bin/brogue.exe bin/brogue-audio-test.exe
+        mingw32-make SDL_CONFIG='sdl2-config --prefix=/opt/local/x86_64-w64-mingw32' SYSTEM=WINDOWS CC=gcc bin/brogue.exe
 
     - name: "Create artifact"
-      shell: powershell
       run: |
-        $env:path = $env:path + ";" + (Join-Path $pwd.Drive.Root "opt/local/x86_64-w64-mingw32/bin")
         mingw32-make SYSTEM=WINDOWS BrogueCE-windows
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         cp SDL2\x86_64-w64-mingw32\bin\SDL2.dll BrogueCE-windows
         cp SDL2_image\x86_64-w64-mingw32\bin\SDL2_image.dll BrogueCE-windows
-        $archive = Join-Path $env:RUNNER_TEMP "Brogue174-SPEAKv27.zip"
-        curl.exe -fLsS --retry 2 --connect-timeout 20 --max-time 900 $env:BROGUE_AUDIO_URL -o $archive
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        python tools/install-brogue-audio.py $archive BrogueCE-windows
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        .\bin\brogue-audio-test.exe BrogueCE-windows
 
     - name: "Upload artifact"
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

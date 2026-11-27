@@ -6,9 +6,6 @@
 #include <SDL_image.h>
 #include "platform.h"
 #include "tiles.h"
-#ifndef BROGUE_PS5
-#include "sdl2-audio.h"
-#endif
 
 #define PAUSE_BETWEEN_EVENT_POLLING     36L//17
 #define MAX_REMAPS  128
@@ -172,9 +169,6 @@ static boolean pollBrogueEvent(rogueEvent *returnEvent, boolean textInput) {
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_QUIT) {
             // the player clicked the X button!
-#ifndef BROGUE_PS5
-            stopDesktopAudio();
-#endif
             SDL_Quit();
             int statusCode = quitImmediately();
             exit(statusCode);
@@ -260,12 +254,6 @@ static boolean pollBrogueEvent(rogueEvent *returnEvent, boolean textInput) {
 }
 
 
-#ifndef BROGUE_PS5
-static void updateAudioSettings(void) {
-    setDesktopAudioEnabled(musicEnabled, soundEffectsEnabled);
-}
-#endif
-
 static void _gameLoop() {
 #ifdef SDL_PATHS
     char *path = SDL_GetBasePath();
@@ -298,16 +286,7 @@ static void _gameLoop() {
 
     resizeWindow(windowWidth, windowHeight);
 
-#ifndef BROGUE_PS5
-    updateAudioSettings();
-    startDesktopAudio(dataDirectory);
-#endif
-
     int statusCode = rogueMain();
-
-#ifndef BROGUE_PS5
-    stopDesktopAudio();
-#endif
 
     SDL_Quit();
 
@@ -476,11 +455,7 @@ struct brogueConsole sdlConsole = {
     _modifierHeld,
     NULL,
     _takeScreenshot,
-    _setGraphicsMode,
-#ifndef BROGUE_PS5
-    playPickupSound,
-    updateAudioSettings,
-#endif
+    _setGraphicsMode
 };
 
 #ifdef BROGUE_PS5
