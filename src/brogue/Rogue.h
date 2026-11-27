@@ -1125,6 +1125,11 @@ enum tileFlags {
 #define MAX_EXP_LEVEL                       20
 #define MAX_EXP                             100000000L
 
+// antigrind measures
+#define STARVE_DAMAGE_TURNS_TO_RAMP         150 // average of the monster spawn fuse (125-175)
+#define STARVE_DAMAGE_DERAMP_FREQUENCY      1   // increase to make starvation damage decay slower
+#define STARVE_DAMAGE_RAMP_AMOUNT           1
+
 #define XPXP_NEEDED_FOR_TELEPATHIC_BOND     1400 // XPXP required to enable telepathic awareness with the ally
 
 #define ROOM_MIN_WIDTH                      4
@@ -2091,7 +2096,7 @@ typedef struct monsterBehavior {
 enum monsterAbilityFlags {
     MA_HIT_HALLUCINATE              = Fl(0),    // monster can hit to cause hallucinations
     MA_HIT_STEAL_FLEE               = Fl(1),    // monster can steal an item and then run away
-    MA_HIT_BURN                     = Fl(2),    // monster can hit to set you on fire
+    MA_HIT_BURN                     = Fl(2),    // monster can hit to set its target on fire
     MA_ENTER_SUMMONS                = Fl(3),    // monster will "become" its summoned leader, reappearing when that leader is defeated (phylactery, phoenix egg, vampire)
     MA_HIT_DEGRADE_ARMOR            = Fl(4),    // monster damages armor
     MA_CAST_SUMMON                  = Fl(5),    // requires that there be one or more summon hordes with this monster type as the leader
@@ -2456,6 +2461,8 @@ typedef struct playerCharacter {
     unsigned long goldGenerated;        // how much gold has been generated on the levels, not counting gold held by monsters
     short strength;
     unsigned short monsterSpawnFuse;    // how much longer till a random monster spawns
+    short starveDamage;                 // antigrind: made increasable to prevent games being infinitely extendable
+    unsigned long starvedTurnNumber;    // antigrind: marks the first turn each time the player starves
 
     item *weapon;
     item *armor;
@@ -3328,8 +3335,8 @@ extern "C" {
     boolean itemIsHeavyWeapon(const item *theItem);
     boolean itemIsPositivelyEnchanted(const item *theItem);
     void updateEncumbrance(void);
-    short displayedArmorValue(void);
-    short armorValueIfUnenchanted(const item *theItem);
+    float displayedArmorValue(void);
+    float armorValueIfUnenchanted(const item *theItem);
     void strengthCheck(const item *theItem, boolean noisy);
     void recalculateEquipmentBonuses(void);
     boolean equipItem(item *theItem, boolean force, item *unequipHint);
@@ -3543,8 +3550,8 @@ extern "C" {
 
     void dijkstraScan(short **distanceMap, short **costMap, boolean useDiagonals);
 
-    void readFromConfig(enum graphicsModes* initialGraphics);
-    void writeIntoConfig(void);
+    void loadSettingsFromConfig(void);
+    void writeSettingsToConfig(void);
     
 #if defined __cplusplus
 }
