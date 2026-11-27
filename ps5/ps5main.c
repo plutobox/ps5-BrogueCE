@@ -42,6 +42,7 @@ enum {
 
 /* Brogue's own key codes (Rogue.h), for the keys that are not characters. */
 #define PAD_MENU_KEY 63290
+#define PAD_HELP_KEY 63291
 #define PAD_CONTROL_KEY(c) (63300 + (c)) /* control-<c> */
 
 /* ---- Paths: relative file names go to the writable storage -------------- */
@@ -571,7 +572,7 @@ static const struct binding bindings[] = {
     { B_OPTIONS,  C_MAP, PAD_MENU_KEY, "Menu",
       "the game: save, quit, settings, feats" },
     { B_TOUCHPAD, C_MAP, 'M', NULL, "the messages so far" },
-    { B_R3,       C_MAP, '?', "Controls", "these controls" },
+    { B_R3,       C_MAP | C_CURSOR, PAD_HELP_KEY, "Controls", "these controls" },
     { B_CIRCLE,   C_MAP, SDLK_ESCAPE, NULL, "stop; clear a message" },
     /* Looking and aiming: the stick or the d-pad moves the cursor. */
     { B_UP,       C_CURSOR, SDLK_UP, "Move cursor", NULL, NULL, "D-pad" },
@@ -663,7 +664,7 @@ int ps5ControllerHelp(char *lines, int lineSize, int maxLines)
         n = help_line(lines, lineSize, maxLines, n, name, list);
     }
     n = help_line(lines, lineSize, maxLines, n, "",
-                  "hold, point a stick, let go to do it");
+                  "hold, choose with a stick or D-pad, release to use");
     n = help_line(lines, lineSize, maxLines, n, "", "");
     n = help_line(lines, lineSize, maxLines, n, "Looking, aiming",
                   "Cross goes there, Triangle the next thing");
@@ -790,70 +791,57 @@ static int wheel_choice = -1;       /* the slice pointed at, or -1 */
 static int wheel_redraw;            /* it changed since it was drawn */
 static int wheel_shown;             /* it is on the screen */
 
-static void draw_disc(int cx, int cy, float radius, rgb colour, float alpha)
+static SDL_Rect wheel_bounds;
+static int wheel_drawn_choice = -1;
+
+/* Fill horizontal spans, so opening the wheel needs only one square root per row. */
+static void fill_disc(int cx, int cy, int radius, rgb colour)
 {
-    int x, y, r = (int) radius + 2;
-
-    for (y = cy - r; y <= cy + r; y++)
-        for (x = cx - r; x <= cx + r; x++) {
-            float d = sqrtf((float) ((x - cx) * (x - cx) + (y - cy) * (y - cy)));
-
-            blend_pixel(x, y, colour, alpha * clampf(radius - d + 0.5f, 0, 1));
-        }
+    for (int y = -radius; y <= radius; y++) {
+        int half = (int) sqrtf((float) (radius * radius - y * y));
+        fill_rect(cx - half, cy + y, 2 * half + 1, 1, colour);
+    }
 }
 
-static void draw_ring(int cx, int cy, float radius, float width, rgb colour)
+static SDL_Rect draw_wheel_slice(const struct wheel *w, int i, int selected)
 {
-    int x, y, r = (int) (radius + width) + 2;
+    const rgb slice_colour = { 30, 34, 54 }, chosen_colour = { 66, 88, 178 };
+    int cx = wheel_bounds.x + wheel_bounds.w / 2;
+    int cy = wheel_bounds.y + wheel_bounds.h / 2;
+    int radius = wheel_bounds.w / 2;
+    float angle = (float) (2 * M_PI * i / w->count);
+    float dx = sinf(angle), dy = cosf(angle);
+    int bw = text_width(w->slices[i].name) + 28, bh = CELL_H + 18;
+    float reach = radius * 0.88f - (fabsf(dx) * bw + fabsf(dy) * bh) / 2;
+    SDL_Rect badge = { cx + (int) (dx * reach) - bw / 2,
+                       cy - (int) (dy * reach) - bh / 2, bw, bh };
 
-    for (y = cy - r; y <= cy + r; y++)
-        for (x = cx - r; x <= cx + r; x++) {
-            float d = sqrtf((float) ((x - cx) * (x - cx) + (y - cy) * (y - cy)));
-
-            blend_pixel(x, y, colour,
-                        clampf(width / 2 - fabsf(d - radius) + 0.5f, 0, 1));
-        }
+    fill_rect(badge.x, badge.y, badge.w, badge.h, selected ? chosen_colour : slice_colour);
+    draw_text(badge.x + 14, badge.y + 9, w->slices[i].name, selected ? bar_text : bar_dim);
+    return badge;
 }
 
-/* The wheel over the dimmed game, drawn on `canvas`. */
+/* Compose just the part of the frame covered by the wheel. */
 static void draw_wheel(const struct binding *b, int choice)
 {
     const struct wheel *w = b->wheel;
-    const rgb slice_colour = { 30, 34, 54 }, chosen_colour = { 66, 88, 178 };
     const rgb rim = { 70, 78, 120 };
-    int cx = canvas->w / 2, cy = hint_top / 2;
-    int radius = SDL_min(hint_top / 2 - 40, 340);
-    int x, y, i;
+    int cx = screen->w / 2, cy = hint_top / 2;
+    int radius = SDL_min(SDL_min(cx, cy) - 16, 340);
+    int hub = radius * 3 / 10;
 
-    for (y = 0; y < hint_top; y++) {
-        Uint8 *p = (Uint8 *) canvas->pixels + y * canvas->pitch;
-
-        for (x = 0; x < canvas->w * 4; x += 4) {
-            p[x] = (Uint8) (p[x] * 3 / 10);
-            p[x + 1] = (Uint8) (p[x + 1] * 3 / 10);
-            p[x + 2] = (Uint8) (p[x + 2] * 3 / 10);
-        }
+    wheel_bounds = (SDL_Rect) {cx - radius, cy - radius, 2 * radius + 1, 2 * radius + 1};
+    for (int y = wheel_bounds.y; y < wheel_bounds.y + wheel_bounds.h; y++) {
+        size_t offset = (size_t) y * screen->pitch + wheel_bounds.x * 4;
+        memcpy((Uint8 *) compose->pixels + offset, (Uint8 *) screen->pixels + offset,
+               (size_t) wheel_bounds.w * 4);
     }
-    draw_disc(cx, cy, (float) radius, bar_background, 0.92f);
-    draw_ring(cx, cy, (float) radius, 3, rim);
-    draw_ring(cx, cy, radius * 0.30f, 2, rim);
-    for (i = 0; i < w->count; i++) {
-        float angle = (float) (2 * M_PI * i / w->count);
-        int bw = text_width(w->slices[i].name) + 28, bh = CELL_H + 18;
-        /* the box's outer edge on a ring inside the rim */
-        float reach = radius * 0.88f - (fabsf(sinf(angle)) * bw + fabsf(cosf(angle)) * bh) / 2;
-        int lx = cx + (int) (sinf(angle) * reach);
-        int ly = cy - (int) (cosf(angle) * reach);
-
-        fill_rect(lx - bw / 2, ly - bh / 2, bw, bh,
-                  i == choice ? chosen_colour : slice_colour);
-        draw_text(lx - bw / 2 + 14, ly - CELL_H / 2, w->slices[i].name,
-                  i == choice ? bar_text : bar_dim);
-        if (i == choice) /* a pointer from the hub towards it */
-            draw_disc(cx + (int) (sinf(angle) * radius * 0.30f),
-                      cy - (int) (cosf(angle) * radius * 0.30f), 9,
-                      chosen_colour, 1);
-    }
+    fill_disc(cx, cy, radius, rim);
+    fill_disc(cx, cy, radius - 2, bar_background);
+    fill_disc(cx, cy, hub, rim);
+    fill_disc(cx, cy, hub - 2, bar_background);
+    for (int i = 0; i < w->count; i++)
+        draw_wheel_slice(w, i, i == choice);
     draw_text(cx - text_width(w->title) / 2, cy - CELL_H, w->title, bar_text);
     draw_text(cx - text_width(button_names[b->button]) / 2, cy + 4,
               button_names[b->button], bar_dim);
@@ -875,8 +863,6 @@ static int wheel_slice(int x, int y, int count)
 
 /* ---- Showing frames ------------------------------------------------------- */
 
-static SDL_Surface *shown;  /* the surface last uploaded whole */
-
 static void present(void)
 {
     gl_DrawArrays(GL_TRIANGLES, 0, 3);
@@ -891,21 +877,25 @@ static void present(void)
 
         if (!saved || SDL_TICKS_PASSED(SDL_GetTicks(), saved + 3000)
             || (wheel_shown && !saved_wheel)) {
-            if (SDL_SaveBMP(shown ? shown : screen, "/data/brogue-screen.tmp") == 0)
+            SDL_Surface *snapshot = screen;
+
+            if (wheel_shown) {
+                snapshot = SDL_ConvertSurface(screen, screen->format, 0);
+                if (snapshot) {
+                    SDL_Rect destination = wheel_bounds;
+
+                    SDL_BlitSurface(compose, &wheel_bounds, snapshot, &destination);
+                }
+            }
+            if (snapshot && SDL_SaveBMP(snapshot, "/data/brogue-screen.tmp") == 0)
                 rename("/data/brogue-screen.tmp", "/data/brogue-screen.bmp");
+            if (snapshot != screen)
+                SDL_FreeSurface(snapshot);
             saved = SDL_GetTicks();
         }
         saved_wheel = wheel_shown;
     }
 #endif
-}
-
-static void upload_whole(SDL_Surface *surface)
-{
-    SDL_Rect all = { 0, 0, surface->w, surface->h };
-
-    upload_from(surface, &all);
-    shown = surface;
 }
 
 /* Redraw the hint bar if what is being asked has changed; true if it did. */
@@ -923,17 +913,35 @@ static int refresh_hints(void)
     return 1;
 }
 
-/* The game with the wheel over it: composed apart, so Brogue's own frame
- * (in `screen`) is never drawn on. */
-static void show_wheel(const struct binding *b, int choice)
+static void show_wheel(const struct binding *b, int choice, int redraw)
 {
     refresh_hints();
-    memcpy(compose->pixels, screen->pixels, (size_t) screen->pitch * screen->h);
     canvas = compose;
-    draw_wheel(b, choice);
+    if (redraw) {
+        draw_wheel(b, choice);
+        upload_from(compose, &wheel_bounds);
+    } else {
+        if (wheel_drawn_choice >= 0) {
+            SDL_Rect old = draw_wheel_slice(b->wheel, wheel_drawn_choice, 0);
+
+            upload_from(compose, &old);
+        }
+        if (choice >= 0) {
+            SDL_Rect next = draw_wheel_slice(b->wheel, choice, 1);
+
+            upload_from(compose, &next);
+        }
+    }
     canvas = screen;
-    upload_whole(compose);
+    wheel_drawn_choice = choice;
     present();
+}
+
+static void hide_wheel(void)
+{
+    wheel_shown = 0;
+    upload_from(screen, &wheel_bounds);
+    refresh_hints();
 }
 
 /* Bring the screen in step with the wheel: up, changed, or gone. */
@@ -1177,22 +1185,24 @@ void __wrap_SDL_RenderPresent(SDL_Renderer *r)
     int hints_changed;
 
     (void) r;
-    if (wheel_shown) {
-        /* Brogue drew under the wheel: compose again */
-        const struct binding *b = held;
-
-        if (game_dirty.w && b) {
+    if (wheel_shown && held) {
+        if (game_dirty.w) {
+            upload_from(screen, &game_dirty);
             game_dirty = (SDL_Rect) {0};
-            show_wheel(b, wheel_choice);
+            show_wheel(held, wheel_choice, 1);
         }
         return;
     }
-    hints_changed = refresh_hints();
+    if (wheel_shown) {
+        hide_wheel();
+        hints_changed = 1;
+    } else {
+        hints_changed = refresh_hints();
+    }
     if (!game_dirty.w && !hints_changed)
         return;
     if (game_dirty.w) {
         upload_from(screen, &game_dirty);
-        shown = screen;
         game_dirty = (SDL_Rect) {0};
     }
     present();
@@ -1333,7 +1343,7 @@ int ps5TextInput(const char *prompt, const char *initial, char *answer,
 #define REPEAT_RATE_MS 110
 #define MENU_REPEAT_DELAY_MS 200
 #define MENU_REPEAT_RATE_MS 75
-#define WHEEL_HOLD_MS 220   /* held this long, a wheel button shows its wheel */
+#define WHEEL_HOLD_MS 160   /* held this long, a wheel button shows its wheel */
 
 static SDL_mutex *rep_lock;
 static SDL_Keycode rep_key;     /* key currently auto-repeating, or 0 */
@@ -1361,16 +1371,6 @@ static void push_key(SDL_Keycode sym)
         e.key.state = SDL_RELEASED;
         SDL_PushEvent(&e);
     }
-}
-
-/* The key a button sends, for what Brogue is asking: 0 for none.  Brogue's
- * own screens give each key its meaning, so the pad sends the keys the
- * keyboard would (the table above). */
-static SDL_Keycode button_key(int button)
-{
-    const struct binding *b = find_binding(button, ps5HintContext());
-
-    return b ? b->key : 0;
 }
 
 /* Held, these repeat: walking, moving the cursor or the focus, and
@@ -1467,7 +1467,7 @@ static int repeat_due(void)
 /* A held wheel button: up once held long enough or a stick is pushed; the
  * slice follows the right stick, or the left one.  The choice stays when
  * the stick springs back, so letting go of both does the last one. */
-static void wheel_update(void)
+static void wheel_update(int stick_moved)
 {
     const struct binding *b = held;
     int choice;
@@ -1482,6 +1482,8 @@ static void wheel_update(void)
         wheel_open = 1;
         wheel_choice = -1;
         wheel_redraw = 1;
+    } else if (!stick_moved) {
+        return;
     }
     choice = wheel_slice(right_x, right_y, b->wheel->count);
     if (choice < 0)
@@ -1496,18 +1498,18 @@ static void sync_wheel(void)
 {
     const struct binding *b;
 
-    wheel_update();
+    wheel_update(0);
     b = held;
     if (wheel_open && b) {
         if (wheel_redraw || !wheel_shown) {
+            int opening = !wheel_shown;
+
             wheel_shown = 1;
             wheel_redraw = 0;
-            show_wheel(b, wheel_choice);
+            show_wheel(b, wheel_choice, opening);
         }
     } else if (wheel_shown) {
-        wheel_shown = 0;
-        refresh_hints();
-        upload_whole(screen);
+        hide_wheel();
         present();
     }
 }
@@ -1551,12 +1553,24 @@ static void button_down(int button)
     const struct binding *b;
 
     if (held) {
-        /* a wheel is held: Circle puts it away, the rest wait */
-        if (button == B_CIRCLE) {
+        /* A wheel is held: D-pad steps through it, Circle cancels it,
+         * and R3 cancels it and opens the controls. */
+        if (button == B_CIRCLE || button == B_R3) {
             held = NULL;
             wheel_open = 0;
+            if (button == B_CIRCLE)
+                return;
+        } else {
+            if (button >= B_UP && button <= B_RIGHT) {
+                int count = held->wheel->count;
+                int step = button == B_UP || button == B_LEFT ? -1 : 1;
+
+                wheel_open = 1;
+                wheel_choice = wheel_choice < 0 ? 0 : (wheel_choice + step + count) % count;
+                wheel_redraw = 1;
+            }
+            return;
         }
-        return;
     }
     b = find_binding(button, ps5HintContext());
     if (!b)
@@ -1620,7 +1634,7 @@ static int SDLCALL input_filter(void *unused, SDL_Event *e)
             if (stick_key)
                 stop_repeat(stick_key);
             stick_key = 0;
-            wheel_update();
+            wheel_update(1);
             return 0;
         }
         if (e->jaxis.axis != AXIS_LX && e->jaxis.axis != AXIS_LY)
@@ -1755,7 +1769,6 @@ static void farewell(int status)
     draw_text((screen->w - text_width(headline)) / 2, y, headline, bar_text);
     draw_text((screen->w - text_width(advice)) / 2, y + 64, advice, bar_dim);
     upload_from(screen, &all);
-    shown = screen;
     hint_context = -2; /* no hint bar over the message */
     present();
 }

@@ -1232,6 +1232,7 @@ enum tileFlags {
 #define PAGE_UP_KEY         63276
 #define PAGE_DOWN_KEY       63277
 #define PRINTSCREEN_KEY     '\054'
+#define PAD_HELP_KEY        63291
 #define PAD_MENU_KEY        63290 // the controller's Options button: opens the actions menu
 #define PAD_CONTROL_KEY(c)  (63300 + (c)) // the controller sending control-<c> (an ASCII key), e.g. the long search
 

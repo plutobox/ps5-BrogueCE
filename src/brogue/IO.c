@@ -352,11 +352,18 @@ static short actionMenu(short x, boolean playingBack) {
         }
         buttons[buttonCount].hotkey[0] = SEED_KEY;
         buttonCount++;
-        if (KEYBOARD_LABELS) { // No help button if we're not in keyboard mode.
+        if (KEYBOARD_LABELS) {
             sprintf(buttons[buttonCount].text, "  %s?: %sHelp  ", yellowColorEscape, whiteColorEscape);
             buttons[buttonCount].hotkey[0] = BROGUE_HELP_KEY;
             buttonCount++;
         }
+#ifdef BROGUE_PS5
+        else {
+            strcpy(buttons[buttonCount].text, "  Controls  ");
+            buttons[buttonCount].hotkey[0] = BROGUE_HELP_KEY;
+            buttonCount++;
+        }
+#endif
         sprintf(buttons[buttonCount].text, "    %s---", darkGrayColorEscape);
         buttons[buttonCount].flags &= ~B_ENABLED;
         buttonCount++;
