@@ -35,6 +35,7 @@ extern int brogue_main(int argc, char **argv);
  * Rogue.h: the map, the keyboard cursor, aiming, a menu of buttons, a
  * message to dismiss, a line of text). */
 extern int ps5HintContext(void);
+extern unsigned padButtonLoopGeneration;
 enum {
     CONTEXT_MAP, CONTEXT_CURSOR, CONTEXT_AIM, CONTEXT_BUTTONS,
     CONTEXT_ACKNOWLEDGE, CONTEXT_TEXT, CONTEXT_COUNT
@@ -559,11 +560,11 @@ struct binding {
 static const struct binding bindings[] = {
     /* The dungeon.  Face buttons act on the world around you; L2 is your
      * items, R2 time passing, L1 and R1 the stairs, Options the game. */
-    { B_CROSS,    C_MAP, SDLK_RETURN, "Look / travel",
+    { B_CROSS,    C_MAP, SDLK_RETURN, "Look",
       "look at a place; again to travel there" },
     { B_SQUARE,   C_MAP, 'x', "Explore", "explore until something comes up" },
     { B_TRIANGLE, C_MAP, 's', "Search", "search for secrets (hold: keep on)" },
-    { B_L2,       C_MAP, 'i', "Items", "open the pack; hold: the item wheel",
+    { B_L2,       C_MAP, 'i', "Pack", "open the pack; hold: the item wheel",
       &item_wheel },
     { B_R2,       C_MAP, 'z', "Rest", "rest a turn; hold: the rest wheel",
       &rest_wheel },
@@ -572,7 +573,7 @@ static const struct binding bindings[] = {
     { B_OPTIONS,  C_MAP, PAD_MENU_KEY, "Menu",
       "the game: save, quit, settings, feats" },
     { B_TOUCHPAD, C_MAP, 'M', NULL, "the messages so far" },
-    { B_R3,       C_MAP | C_CURSOR, PAD_HELP_KEY, "Controls", "these controls" },
+    { B_R3,       C_MAP | C_CURSOR, PAD_HELP_KEY, "Help", "these controls" },
     { B_CIRCLE,   C_MAP, SDLK_ESCAPE, NULL, "stop; clear a message" },
     /* Looking and aiming: the stick or the d-pad moves the cursor. */
     { B_UP,       C_CURSOR, SDLK_UP, "Move cursor", NULL, NULL, "D-pad" },
@@ -705,7 +706,7 @@ static int symbol_of(int button)
 static int collect_hints(int context, struct hint *out, int max)
 {
     static const struct hint wheel_hints[] = {
-        { -1, "Stick", "Point at a choice" }, { -1, "Let go", "Do it" },
+        { -1, "Stick/D-pad", "Choose" }, { -1, "Release", "Use" },
         { S_CIRCLE, NULL, "Cancel" },
     };
     size_t i;
@@ -1348,6 +1349,10 @@ int ps5TextInput(const char *prompt, const char *initial, char *answer,
 static SDL_mutex *rep_lock;
 static SDL_Keycode rep_key;     /* key currently auto-repeating, or 0 */
 static Uint32 rep_next;         /* SDL_GetTicks() of next repeat */
+static int rep_source;          /* button index, or REPEAT_STICK */
+static int rep_context;
+static unsigned rep_button_loop;
+enum { REPEAT_STICK = -1 };
 static int left_x, left_y, right_x, right_y;
 static SDL_Keycode stick_key;
 
@@ -1431,19 +1436,25 @@ static void cancel_repeat(void)
     wheel_open = 0;
 }
 
-static void start_repeat(SDL_Keycode k)
+static void start_repeat(SDL_Keycode k, int source)
 {
+    if (!repeats(k))
+        return;
+
     SDL_LockMutex(rep_lock);
-    rep_key = repeats(k) ? k : 0;
-    rep_next = SDL_GetTicks() + (ps5HintContext() == CONTEXT_BUTTONS
+    rep_key = k;
+    rep_source = source;
+    rep_context = ps5HintContext();
+    rep_button_loop = padButtonLoopGeneration;
+    rep_next = SDL_GetTicks() + (rep_context == CONTEXT_BUTTONS
                                 ? MENU_REPEAT_DELAY_MS : REPEAT_DELAY_MS);
     SDL_UnlockMutex(rep_lock);
 }
 
-static void stop_repeat(SDL_Keycode k)
+static void stop_repeat(int source)
 {
     SDL_LockMutex(rep_lock);
-    if (rep_key == k)
+    if (rep_source == source)
         rep_key = 0;
     SDL_UnlockMutex(rep_lock);
 }
@@ -1454,9 +1465,11 @@ static int repeat_due(void)
     int sent = 0;
 
     SDL_LockMutex(rep_lock);
+    if (rep_context != ps5HintContext() || rep_button_loop != padButtonLoopGeneration)
+        rep_key = 0;
     if (rep_key && SDL_TICKS_PASSED(SDL_GetTicks(), rep_next)) {
         push_key(rep_key);
-        rep_next = SDL_GetTicks() + (ps5HintContext() == CONTEXT_BUTTONS
+        rep_next = SDL_GetTicks() + (rep_context == CONTEXT_BUTTONS
                                     ? MENU_REPEAT_RATE_MS : REPEAT_RATE_MS);
         sent = 1;
     }
@@ -1584,7 +1597,7 @@ static void button_down(int button)
         return;
     }
     push_key(b->key);
-    start_repeat(b->key);
+    start_repeat(b->key, button);
 }
 
 static void button_up(int button)
@@ -1600,8 +1613,7 @@ static void button_up(int button)
         wheel_open = 0;
         return;
     }
-    /* the key it sent may differ now: stop whatever repeats */
-    stop_all_repeats();
+    stop_repeat(button);
 }
 
 static int SDLCALL input_filter(void *unused, SDL_Event *e)
@@ -1632,7 +1644,7 @@ static int SDLCALL input_filter(void *unused, SDL_Event *e)
         if (held) {
             /* the sticks point into the wheel: the hero stays put */
             if (stick_key)
-                stop_repeat(stick_key);
+                stop_repeat(REPEAT_STICK);
             stick_key = 0;
             wheel_update(1);
             return 0;
@@ -1642,11 +1654,11 @@ static int SDLCALL input_filter(void *unused, SDL_Event *e)
         k = stick_direction(left_x, left_y);
         if (k != stick_key) {
             if (stick_key)
-                stop_repeat(stick_key);
+                stop_repeat(REPEAT_STICK);
             stick_key = k;
             if (k) {
                 push_key(k);
-                start_repeat(k);
+                start_repeat(k, REPEAT_STICK);
             }
         }
         return 0;

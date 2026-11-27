@@ -3017,15 +3017,19 @@ char displayInventory(unsigned short categoryMask,
         drawButton(&(buttons[i]), BUTTON_NORMAL, &dbuf);
     }
 
-    // Add invisible previous and next buttons, so up and down arrows can select items.
+    // The keypad opens the details directly. On PS5, arrows move the pack focus.
     // Previous
     buttons[itemNumber + extraLineCount + 0].flags = B_ENABLED; // clear everything else
     buttons[itemNumber + extraLineCount + 0].hotkey[0] = NUMPAD_8;
+#ifndef BROGUE_PS5
     buttons[itemNumber + extraLineCount + 0].hotkey[1] = UP_ARROW;
+#endif
     // Next
     buttons[itemNumber + extraLineCount + 1].flags = B_ENABLED; // clear everything else
     buttons[itemNumber + extraLineCount + 1].hotkey[0] = NUMPAD_2;
+#ifndef BROGUE_PS5
     buttons[itemNumber + extraLineCount + 1].hotkey[1] = DOWN_ARROW;
+#endif
 
     const SavedDisplayBuffer rbuf = saveDisplayBuffer();
     overlayDisplayBuffer(&dbuf);
