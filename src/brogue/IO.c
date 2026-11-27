@@ -4122,16 +4122,19 @@ char nextKeyPress(boolean textInput) {
 void printHelpScreen() {
     short i, j;
 #ifdef BROGUE_PS5
-    // The controller's commands, from the platform's own button table.
-    char helpText[BROGUE_HELP_LINE_COUNT][DCOLS*3] = {
-        "",
-        "",
-        "          -- Controller --",
+    // Center the control table within the dungeon display.
+    char helpText[BROGUE_HELP_LINE_COUNT][DCOLS * 3] = {
+        "Controller",
         "",
     };
-    const int helpLines = 4 + ps5ControllerHelp(helpText[4], sizeof helpText[0], BROGUE_HELP_LINE_COUNT - 6);
-    strcpy(helpText[helpLines + 1], "        -- press X to continue --");
+    const int helpLines = 2 + ps5ControllerHelp(helpText[2], sizeof helpText[0],
+                                                BROGUE_HELP_LINE_COUNT - 4);
+    strcpy(helpText[helpLines + 1], "Cross or Circle to close");
+    const int lineCount = helpLines + 2;
+    const int top = (ROWS - lineCount) / 2;
 #else
+    const int lineCount = BROGUE_HELP_LINE_COUNT;
+    const int top = 0;
     char helpText[BROGUE_HELP_LINE_COUNT][DCOLS*3] = {
         "",
         "",
@@ -4183,16 +4186,32 @@ void printHelpScreen() {
     screenDisplayBuffer dbuf;
     clearDisplayBuffer(&dbuf);
 
-    // Print the text to the dbuf.
-    for (i=0; i<BROGUE_HELP_LINE_COUNT && i < ROWS; i++) {
-        printString(helpText[i], mapToWindowX(1), i, &itemMessageColor, &black, &dbuf);
+    int left = mapToWindowX(1);
+#ifdef BROGUE_PS5
+    int width = 0;
+    for (i = 0; i < lineCount; i++) {
+        width = max(width, strLenWithoutEscapes(helpText[i]));
+    }
+    left = mapToWindowX(max(1, (DCOLS - width) / 2));
+#endif
+    for (i = 0; i < lineCount && top + i < ROWS; i++) {
+        int x = left;
+#ifdef BROGUE_PS5
+        if (i == 0 || i == lineCount - 1) {
+            x += (width - strLenWithoutEscapes(helpText[i])) / 2;
+        }
+#endif
+        printString(helpText[i], x, top + i, &itemMessageColor, &black, &dbuf);
     }
 
     // Set the dbuf opacity.
     for (i=0; i<DCOLS; i++) {
         for (j=0; j<ROWS; j++) {
-            //plotCharWithColor(' ', (windowpos) { mapToWindowX(i), j }, &black, &black);
+#ifdef BROGUE_PS5
+            dbuf.cells[mapToWindowX(i)][j].opacity = 100;
+#else
             dbuf.cells[mapToWindowX(i)][j].opacity = INTERFACE_OPACITY;
+#endif
         }
     }
 

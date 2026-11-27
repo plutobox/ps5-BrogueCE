@@ -7,7 +7,11 @@
 #include "platform.h"
 #include "tiles.h"
 
-#define PAUSE_BETWEEN_EVENT_POLLING     36L//17
+#ifdef BROGUE_PS5
+#define PAUSE_BETWEEN_EVENT_POLLING     8
+#else
+#define PAUSE_BETWEEN_EVENT_POLLING     36
+#endif
 #define MAX_REMAPS  128
 
 struct keypair {

@@ -113,7 +113,7 @@ static SDL_Surface *canvas;     /* where the drawing helpers draw */
 static SDL_Renderer *renderer;  /* a software renderer drawing into `game` */
 static GLuint texture, program, vertex_array;
 static int hint_top;            /* first row of the hint bar */
-static int game_dirty;          /* Brogue has drawn since the last upload */
+static SDL_Rect game_dirty;     /* changed pixels since the last upload */
 
 static PFNGLGENTEXTURESPROC gl_GenTextures;
 static PFNGLBINDTEXTUREPROC gl_BindTexture;
@@ -652,7 +652,11 @@ int ps5ControllerHelp(char *lines, int lineSize, int maxLines)
                  j < SDL_arraysize(bindings) ? button_names[bindings[j].button]
                                               : wheels[i]->title);
         for (s = 0; s < wheels[i]->count; s++) {
-            if (s)
+            if (s && s == wheels[i]->count / 2) {
+                n = help_line(lines, lineSize, maxLines, n, name, list);
+                list[0] = name[0] = '\0';
+            }
+            if (list[0])
                 strncat(list, ", ", sizeof list - strlen(list) - 1);
             strncat(list, wheels[i]->slices[s].name, sizeof list - strlen(list) - 1);
         }
@@ -980,7 +984,7 @@ int __wrap_SDL_GetRendererInfo(SDL_Renderer *r, SDL_RendererInfo *info)
 {
     (void) r;
     memset(info, 0, sizeof *info);
-    info->name = "ps5 software";
+    info->name = "software"; /* tiles.c retains unchanged cells for this renderer. */
     info->flags = SDL_RENDERER_SOFTWARE;
     return 0;
 }
@@ -1003,10 +1007,21 @@ int __wrap_SDL_SetRenderDrawColor(SDL_Renderer *r, Uint8 red, Uint8 green,
     return 0;
 }
 
+static void mark_game_dirty(const SDL_Rect *rect)
+{
+    SDL_Rect bounds = { 0, 0, game->w, game->h };
+    SDL_Rect clipped;
+
+    if (!rect)
+        game_dirty = bounds;
+    else if (SDL_IntersectRect(rect, &bounds, &clipped))
+        SDL_UnionRect(&game_dirty, &clipped, &game_dirty);
+}
+
 int __wrap_SDL_RenderClear(SDL_Renderer *r)
 {
     (void) r;
-    game_dirty = 1;
+    mark_game_dirty(NULL);
     return SDL_FillRect(game, NULL,
                         SDL_MapRGB(game->format, draw_r, draw_g, draw_b));
 }
@@ -1014,7 +1029,7 @@ int __wrap_SDL_RenderClear(SDL_Renderer *r)
 int __wrap_SDL_RenderFillRect(SDL_Renderer *r, const SDL_Rect *rect)
 {
     (void) r;
-    game_dirty = 1;
+    mark_game_dirty(rect);
     return SDL_FillRect(game, rect,
                         SDL_MapRGB(game->format, draw_r, draw_g, draw_b));
 }
@@ -1077,7 +1092,7 @@ int __wrap_SDL_RenderCopy(SDL_Renderer *r, SDL_Texture *texture,
         d = *dst;
     if (s.w <= 0 || s.h <= 0 || d.w <= 0 || d.h <= 0)
         return 0;
-    game_dirty = 1;
+    mark_game_dirty(&d);
     for (y = 0; y < d.h; y++) {
         int dy = d.y + y, sy = s.y + y * s.h / d.h;
         const Uint32 *from;
@@ -1166,21 +1181,19 @@ void __wrap_SDL_RenderPresent(SDL_Renderer *r)
         /* Brogue drew under the wheel: compose again */
         const struct binding *b = held;
 
-        if (game_dirty && b) {
-            game_dirty = 0;
+        if (game_dirty.w && b) {
+            game_dirty = (SDL_Rect) {0};
             show_wheel(b, wheel_choice);
         }
         return;
     }
     hints_changed = refresh_hints();
-    if (!game_dirty && !hints_changed)
+    if (!game_dirty.w && !hints_changed)
         return;
-    if (game_dirty) {
-        SDL_Rect all = { 0, 0, game->w, game->h };
-
-        upload_from(screen, &all);
+    if (game_dirty.w) {
+        upload_from(screen, &game_dirty);
         shown = screen;
-        game_dirty = 0;
+        game_dirty = (SDL_Rect) {0};
     }
     present();
 }
@@ -1318,6 +1331,8 @@ int ps5TextInput(const char *prompt, const char *initial, char *answer,
 #define STICK_DEADZONE 16000
 #define REPEAT_DELAY_MS 350
 #define REPEAT_RATE_MS 110
+#define MENU_REPEAT_DELAY_MS 200
+#define MENU_REPEAT_RATE_MS 75
 #define WHEEL_HOLD_MS 220   /* held this long, a wheel button shows its wheel */
 
 static SDL_mutex *rep_lock;
@@ -1420,7 +1435,8 @@ static void start_repeat(SDL_Keycode k)
 {
     SDL_LockMutex(rep_lock);
     rep_key = repeats(k) ? k : 0;
-    rep_next = SDL_GetTicks() + REPEAT_DELAY_MS;
+    rep_next = SDL_GetTicks() + (ps5HintContext() == CONTEXT_BUTTONS
+                                ? MENU_REPEAT_DELAY_MS : REPEAT_DELAY_MS);
     SDL_UnlockMutex(rep_lock);
 }
 
@@ -1440,7 +1456,8 @@ static int repeat_due(void)
     SDL_LockMutex(rep_lock);
     if (rep_key && SDL_TICKS_PASSED(SDL_GetTicks(), rep_next)) {
         push_key(rep_key);
-        rep_next = SDL_GetTicks() + REPEAT_RATE_MS;
+        rep_next = SDL_GetTicks() + (ps5HintContext() == CONTEXT_BUTTONS
+                                    ? MENU_REPEAT_RATE_MS : REPEAT_RATE_MS);
         sent = 1;
     }
     SDL_UnlockMutex(rep_lock);
