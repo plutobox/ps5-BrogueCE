@@ -29,7 +29,7 @@ jobs:
       run: |
         make BrogueCE-linux
         archive="$RUNNER_TEMP/Brogue174-SPEAKv27.zip"
-        curl -fLsS --retry 3 --max-time 240 "$BROGUE_AUDIO_URL" -o "$archive"
+        curl -fLsS --retry 2 --connect-timeout 20 --max-time 900 "$BROGUE_AUDIO_URL" -o "$archive"
         python3 tools/install-brogue-audio.py "$archive" BrogueCE-linux/bin
         ./bin/brogue-audio-test BrogueCE-linux/bin
         tar -czvf BrogueCE-linux-x86_64.tar.gz BrogueCE-linux
@@ -66,7 +66,7 @@ jobs:
         cp SDL2\x86_64-w64-mingw32\bin\SDL2.dll BrogueCE-windows
         cp SDL2_image\x86_64-w64-mingw32\bin\SDL2_image.dll BrogueCE-windows
         $archive = Join-Path $env:RUNNER_TEMP "Brogue174-SPEAKv27.zip"
-        curl.exe -fLsS --retry 3 --max-time 240 $env:BROGUE_AUDIO_URL -o $archive
+        curl.exe -fLsS --retry 2 --connect-timeout 20 --max-time 900 $env:BROGUE_AUDIO_URL -o $archive
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         python tools/install-brogue-audio.py $archive BrogueCE-windows
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
