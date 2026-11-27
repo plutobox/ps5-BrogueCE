@@ -11,8 +11,13 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Desktop audio failed: %s\n", SDL_GetError());
             return 1;
         }
+        setDesktopAudioEnabled(SDL_FALSE, SDL_TRUE);
         playPickupSound();
-        SDL_Delay(100);
+        SDL_Delay(50);
+        setDesktopAudioEnabled(SDL_TRUE, SDL_FALSE);
+        playPickupSound();
+        SDL_Delay(50);
+        setDesktopAudioEnabled(SDL_TRUE, SDL_TRUE);
         stopDesktopAudio();
     }
     return 0;

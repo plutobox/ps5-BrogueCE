@@ -2876,6 +2876,8 @@ extern boolean serverMode;
 extern boolean nonInteractivePlayback;
 extern boolean hasGraphics;
 extern enum graphicsModes graphicsMode;
+extern boolean musicEnabled;
+extern boolean soundEffectsEnabled;
 
 #if defined __cplusplus
 extern "C" {

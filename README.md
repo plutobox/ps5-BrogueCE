@@ -74,10 +74,8 @@ Brogue supports some command-line options; run `brogue --help` for more info.
 ### Desktop audio
 
 The Linux and Windows GitHub Actions builds include the SPEAK v27 intro music
-and item pickup sound. To disable audio, move the WAV files out of
-`assets/audio` on Windows or `bin/assets/audio` on Linux before launching the
-game. Move just `bkg_intro.wav` to mute the music or just `act_pickup.wav` to
-mute the pickup sound.
+and item pickup sound. Open the in-game **Menu** to toggle **Music** and
+**Sound effects** independently. Brogue remembers both settings between sessions.
 
 For a source build, download the [SPEAK v27 ZIP][speak-v27] and run
 

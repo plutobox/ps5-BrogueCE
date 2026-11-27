@@ -86,6 +86,7 @@ struct brogueConsole {
     enum graphicsModes (*setGraphicsMode)(enum graphicsModes mode);
 
     void (*playPickupSound)(void);
+    void (*updateAudioSettings)(void);
 };
 
 // defined in platform

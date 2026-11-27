@@ -5,6 +5,7 @@
 
 SDL_bool startDesktopAudio(const char *dataDirectory);
 void stopDesktopAudio(void);
+void setDesktopAudioEnabled(SDL_bool enableMusic, SDL_bool enableSoundEffects);
 void playPickupSound(void);
 
 #endif

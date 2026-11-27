@@ -260,6 +260,12 @@ static boolean pollBrogueEvent(rogueEvent *returnEvent, boolean textInput) {
 }
 
 
+#ifndef BROGUE_PS5
+static void updateAudioSettings(void) {
+    setDesktopAudioEnabled(musicEnabled, soundEffectsEnabled);
+}
+#endif
+
 static void _gameLoop() {
 #ifdef SDL_PATHS
     char *path = SDL_GetBasePath();
@@ -293,6 +299,7 @@ static void _gameLoop() {
     resizeWindow(windowWidth, windowHeight);
 
 #ifndef BROGUE_PS5
+    updateAudioSettings();
     startDesktopAudio(dataDirectory);
 #endif
 
@@ -472,6 +479,7 @@ struct brogueConsole sdlConsole = {
     _setGraphicsMode,
 #ifndef BROGUE_PS5
     playPickupSound,
+    updateAudioSettings,
 #endif
 };
 

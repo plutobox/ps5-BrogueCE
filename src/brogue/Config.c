@@ -10,6 +10,8 @@ typedef struct configParams {
     short graphicsMode;     // Ascii, Hybrid, Graphics
     boolean stealthRangeEnabled;
     boolean colorEffectsEnabled;
+    boolean musicEnabled;
+    boolean soundEffectsEnabled;
 } configParams;
 
 typedef enum {
@@ -34,6 +36,9 @@ typedef struct {
     fieldType type;
     fieldValidator validator;
 } configField;
+
+boolean musicEnabled = true;
+boolean soundEffectsEnabled = true;
 
 static const char* JSON_FILENAME = "brogue_config.json";
 static const char* JSON_FILENAME_BACKUP = "brogue_config";
@@ -71,6 +76,8 @@ static configParams defaultConfig(void) {
     config.gameMode = GAME_MODE_NORMAL;
     config.colorEffectsEnabled = false;
     config.stealthRangeEnabled = false;
+    config.musicEnabled = true;
+    config.soundEffectsEnabled = true;
 
     return config;
 }
@@ -82,6 +89,8 @@ void getLiveConfig(configParams* config) {
     config->playbackDelayPerTurn = rogue.playbackDelayPerTurn;
     config->gameVariant = gameVariant;
     config->graphicsMode = graphicsMode;
+    config->musicEnabled = musicEnabled;
+    config->soundEffectsEnabled = soundEffectsEnabled;
 }
 
 void setLiveConfig(const configParams* config) {
@@ -91,6 +100,8 @@ void setLiveConfig(const configParams* config) {
     rogue.playbackDelayPerTurn = config->playbackDelayPerTurn;
     gameVariant = config->gameVariant;
     graphicsMode = config->graphicsMode;
+    musicEnabled = config->musicEnabled;
+    soundEffectsEnabled = config->soundEffectsEnabled;
 }
 
 // ---------------------------------
@@ -105,6 +116,8 @@ static configField* setupFieldEntries(configParams* config) {
         {"playbackDelayPerTurn", &(config->playbackDelayPerTurn), INT_TYPE,      {.intRange = playbackDelayRange}},
         {"stealthRangeEnabled",  &(config->stealthRangeEnabled),  BOOLEAN_TYPE},
         {"colorEffectsEnabled",  &(config->colorEffectsEnabled),  BOOLEAN_TYPE},
+        {"musicEnabled",         &(config->musicEnabled),         BOOLEAN_TYPE},
+        {"soundEffectsEnabled",  &(config->soundEffectsEnabled),  BOOLEAN_TYPE},
         {NULL}};
 
     configField* entries = malloc(sizeof(fieldDescriptors));

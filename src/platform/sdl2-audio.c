@@ -12,6 +12,7 @@ static const SDL_AudioSpec output = {
 };
 static SDL_AudioDeviceID device;
 static Clip music, pickup;
+static SDL_bool musicOn = SDL_TRUE, soundEffectsOn = SDL_TRUE;
 
 static void loadClip(Clip *clip, const char *directory, const char *name) {
     char path[4096];
@@ -45,7 +46,7 @@ static void loadClip(Clip *clip, const char *directory, const char *name) {
 
 static void mixAudio(void *userdata, Uint8 *stream, int length) {
     SDL_memset(stream, 0, length);
-    if (music.length) {
+    if (musicOn && music.length) {
         for (int offset = 0; offset < length;) {
             Uint32 count = SDL_min((Uint32) (length - offset), music.length - music.position);
             SDL_MixAudioFormat(stream + offset, music.data + music.position,
@@ -92,10 +93,18 @@ void stopDesktopAudio(void) {
     pickup = (Clip) {0};
 }
 
+void setDesktopAudioEnabled(SDL_bool enableMusic, SDL_bool enableSoundEffects) {
+    if (device) SDL_LockAudioDevice(device);
+    musicOn = enableMusic;
+    soundEffectsOn = enableSoundEffects;
+    if (!soundEffectsOn) pickup.position = pickup.length;
+    if (device) SDL_UnlockAudioDevice(device);
+}
+
 void playPickupSound(void) {
     if (device) {
         SDL_LockAudioDevice(device);
-        pickup.position = 0;
+        if (soundEffectsOn) pickup.position = 0;
         SDL_UnlockAudioDevice(device);
     }
 }

@@ -24,7 +24,7 @@
 #include <math.h>
 #include <time.h>
 
-#include "Rogue.h"
+#include "platform.h"
 #include "GlobalsBase.h"
 #include "Globals.h"
 
@@ -189,6 +189,7 @@ static short actionMenu(short x, boolean playingBack) {
         }
 
         buttonCount = 0;
+        short musicButton = -1, effectsButton = -1;
 
         if (playingBack) {
 #ifdef ENABLE_PLAYBACK_SWITCH
@@ -318,6 +319,15 @@ static short actionMenu(short x, boolean playingBack) {
             buttonCount++;
         }
 
+        if (currentConsole.updateAudioSettings) {
+            musicButton = buttonCount;
+            sprintf(buttons[buttonCount].text, "  [%c] Music  ", musicEnabled ? 'X' : ' ');
+            takeActionOurselves[buttonCount++] = true;
+            effectsButton = buttonCount;
+            sprintf(buttons[buttonCount].text, "  [%c] Sound effects  ", soundEffectsEnabled ? 'X' : ' ');
+            takeActionOurselves[buttonCount++] = true;
+        }
+
         sprintf(buttons[buttonCount].text, "    %s---", darkGrayColorEscape);
         buttons[buttonCount].flags &= ~B_ENABLED;
         buttonCount++;
@@ -423,8 +433,13 @@ static short actionMenu(short x, boolean playingBack) {
         restoreDisplayBuffer(&rbuf);
         if (buttonChosen == -1) {
             return -1;
+        } else if (buttonChosen == musicButton) {
+            musicEnabled = !musicEnabled;
+            currentConsole.updateAudioSettings();
+        } else if (buttonChosen == effectsButton) {
+            soundEffectsEnabled = !soundEffectsEnabled;
+            currentConsole.updateAudioSettings();
         } else if (takeActionOurselves[buttonChosen]) {
-
             theEvent.eventType = KEYSTROKE;
             theEvent.param1 = buttons[buttonChosen].hotkey[0];
             theEvent.param2 = 0;
