@@ -51,8 +51,10 @@ fetch_file https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.ta
     bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16 "$zlib"
 retry bash "$template/tools/setup-native-dependencies.sh"
 retry bash "$template/tools/setup-pacbrew-dependencies.sh" --all
-fetch_rev mihawk-99/PS5_PayloadSDK e105cf6f25801d9e9981812a89a3b74021d2d2a2 "$deps/ps5-platform"
+fetch_rev mihawk-99/PS5_PayloadSDK 88d6e41ec7ee7e76d871ff14cd78b5cc4c8e5989 "$deps/ps5-platform"
 fetch_rev darkxex/ps5-opengl 6b6bb2039f741287ed7f1bc6bc4b2c589709a0ba "$PS5_OPENGL_REPO"
+# SDL must be the revision ps5-opengl's integration/SDL2/build.py names (SDL_REV):
+# it refuses any other. Move it only with the ps5-opengl pin.
 fetch_rev ps5-payload-dev/SDL 8c56053f13ca13a0c050de613706ff69eb615836 "$deps/SDL"
 archive="$deps/downloads/ps5-opengl-sdk-1.0.2.tar.gz"
 fetch_file https://github.com/darkxex/ps5-opengl/releases/download/v1.0.2/ps5-opengl-sdk-1.0.2.tar.gz \

@@ -455,6 +455,10 @@ static void initializeMenuButtons(buttonState *state, brogueButton buttons[5]) {
         buttons[i].y = ROWS - 1;
         buttons[i].flags |= B_WIDE_CLICK_AREA;
         buttons[i].flags &= ~B_KEYPRESS_HIGHLIGHT;
+#ifdef BROGUE_PS5
+        // The controller's hint bar shows these commands: the mouse's bar is not drawn (its hotkeys still work).
+        buttons[i].flags &= ~B_DRAW;
+#endif
     }
 
     buttonCount = 0;
@@ -2963,7 +2967,9 @@ void waitForAcknowledgment() {
         nextBrogueEvent(&theEvent, false, false, false);
         if (theEvent.eventType == KEYSTROKE && theEvent.param1 != ACKNOWLEDGE_KEY && theEvent.param1 != ESCAPE_KEY
             && theEvent.param1 != RETURN_KEY) {
-            flashTemporaryAlert(" -- Press space or click to continue -- ", 500);
+            if (KEYBOARD_LABELS) { // a controller's hints already say which button continues
+                flashTemporaryAlert(" -- Press space or click to continue -- ", 500);
+            }
         }
     } while (!(theEvent.eventType == KEYSTROKE && (theEvent.param1 == ACKNOWLEDGE_KEY || theEvent.param1 == ESCAPE_KEY
                                                    || theEvent.param1 == RETURN_KEY)
@@ -3386,7 +3392,9 @@ static short scrollMessageArchive(char messages[MESSAGE_ARCHIVE_LINES][COLS*2], 
                     exit = true;
                     break;
                 default:
-                    flashTemporaryAlert(" -- Press space or click to continue -- ", 500);
+                    if (KEYBOARD_LABELS) {
+                        flashTemporaryAlert(" -- Press space or click to continue -- ", 500);
+                    }
             }
         }
 
@@ -4113,6 +4121,17 @@ char nextKeyPress(boolean textInput) {
 
 void printHelpScreen() {
     short i, j;
+#ifdef BROGUE_PS5
+    // The controller's commands, from the platform's own button table.
+    char helpText[BROGUE_HELP_LINE_COUNT][DCOLS*3] = {
+        "",
+        "",
+        "          -- Controller --",
+        "",
+    };
+    const int helpLines = 4 + ps5ControllerHelp(helpText[4], sizeof helpText[0], BROGUE_HELP_LINE_COUNT - 6);
+    strcpy(helpText[helpLines + 1], "        -- press X to continue --");
+#else
     char helpText[BROGUE_HELP_LINE_COUNT][DCOLS*3] = {
         "",
         "",
@@ -4148,6 +4167,7 @@ void printHelpScreen() {
         "",
         "        -- press space or click to continue --"
     };
+#endif
 
     // Replace the "****"s with color escapes.
     for (i=0; i<BROGUE_HELP_LINE_COUNT; i++) {
@@ -4270,7 +4290,7 @@ void displayFeatsScreen() {
     sprintf(buf, "%sFailed(-)  %sAchieved(+)  ", failedColorEscape, achievedColorEscape);
     printString(buf, mapToWindowX((DCOLS - FEAT_NAME_LENGTH - strLenWithoutEscapes(buf)) / 2), ROWS-4, &white, &black, &dbuf);
 
-    strcpy(buf,KEYBOARD_LABELS ? "-- press any key to continue --" : "-- touch anywhere to continue --");
+    strcpy(buf,KEYBOARD_LABELS ? "-- press any key to continue --" : TOUCH_OR_PAD("-- touch anywhere to continue --", "-- press X to continue --"));
     printString(buf, mapToWindowX((DCOLS - FEAT_NAME_LENGTH - strLenWithoutEscapes(buf)) / 2), ROWS-2, &itemMessageColor, &black, &dbuf);
 
     // Set the opacity
@@ -4308,7 +4328,7 @@ void printDiscoveriesScreen() {
     printString("-- WANDS --", mapToWindowX(53), y += NUMBER_STAFF_KINDS + 1, &flavorTextColor, &black, &dbuf);
     printDiscoveries(WAND, gameConst->numberWandKinds, G_WAND, mapToWindowX(54), ++y, &dbuf);
 
-    printString(KEYBOARD_LABELS ? "-- press any key to continue --" : "-- touch anywhere to continue --",
+    printString(KEYBOARD_LABELS ? "-- press any key to continue --" : TOUCH_OR_PAD("-- touch anywhere to continue --", "-- press X to continue --"),
                 mapToWindowX(20), mapToWindowY(DROWS-2), &itemMessageColor, &black, &dbuf);
 
     for (i=0; i<COLS; i++) {
@@ -4376,8 +4396,8 @@ void printHighScores(boolean hiliteMostRecent) {
     scoreColor = black;
     applyColorAverage(&scoreColor, &goodMessageColor, 100);
 
-    printString(KEYBOARD_LABELS ? "Press space to continue." : "Touch anywhere to continue.",
-                (COLS - strLenWithoutEscapes(KEYBOARD_LABELS ? "Press space to continue." : "Touch anywhere to continue.")) / 2,
+    printString(KEYBOARD_LABELS ? "Press space to continue." : TOUCH_OR_PAD("Touch anywhere to continue.", "Press X to continue."),
+                (COLS - strLenWithoutEscapes(KEYBOARD_LABELS ? "Press space to continue." : TOUCH_OR_PAD("Touch anywhere to continue.", "Press X to continue."))) / 2,
                 ROWS - 1, &scoreColor, &black, 0);
 
     commitDraws();

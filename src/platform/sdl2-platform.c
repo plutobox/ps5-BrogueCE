@@ -47,6 +47,11 @@ static boolean eventFromKey(rogueEvent *event, SDL_Keycode key) {
         event->param1 = PAD_MENU_KEY;
         return true;
     }
+    if (key >= PAD_CONTROL_KEY(0) && key < PAD_CONTROL_KEY(128)) { // a controller command that is control-<key>
+        event->param1 = key - PAD_CONTROL_KEY(0);
+        event->controlKey = true;
+        return true;
+    }
 #endif
     switch (key) {
         case SDLK_ESCAPE:

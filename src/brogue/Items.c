@@ -2984,7 +2984,7 @@ char displayInventory(unsigned short categoryMask,
         extraLineCount++;
 
         sprintf(buttons[itemNumber + extraLineCount].text,
-                KEYBOARD_LABELS ? "%s%s -- press (a-z) for more info -- " : "%s%s -- touch an item for more info -- ",
+                KEYBOARD_LABELS ? "%s%s -- press (a-z) for more info -- " : TOUCH_OR_PAD("%s%s -- touch an item for more info -- ", "%s%s -- choose an item with X for more info -- "),
                 grayColorEscapeSequence,
                 (magicDetected ? "  " : ""));
         maxLength = max(maxLength, (strLenWithoutEscapes(buttons[itemNumber + extraLineCount].text)));

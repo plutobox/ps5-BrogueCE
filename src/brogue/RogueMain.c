@@ -167,6 +167,9 @@ static void welcome() {
     if (KEYBOARD_LABELS) {
         messageWithColor("Press <?> for help at any time.", &backgroundMessageColor, 0);
     }
+#ifdef BROGUE_PS5
+    messageWithColor("Press R3 for the controls at any time.", &backgroundMessageColor, 0);
+#endif
     flavorMessage("The doors to the dungeon slam shut behind you.");
 }
 
@@ -1104,6 +1107,10 @@ void gameOver(char *killedBy, boolean useCustomPhrasing) {
             encodeMessageColor(buf, strlen(buf), &gray);
             strcat(buf, " (press 'i' to view your inventory)");
         }
+#ifdef BROGUE_PS5
+        encodeMessageColor(buf, strlen(buf), &gray);
+        strcat(buf, " (press Triangle to view your inventory)");
+#endif
         player.currentHP = 0; // So it shows up empty in the side bar.
         refreshSideBar(-1, -1, false);
         messageWithColor(buf, &badMessageColor, 0);
@@ -1117,7 +1124,9 @@ void gameOver(char *killedBy, boolean useCustomPhrasing) {
                 && theEvent.param1 != ESCAPE_KEY
                 && theEvent.param1 != INVENTORY_KEY) {
 
-                flashTemporaryAlert(" -- Press space or click to continue, or press 'i' to view inventory -- ", 1500);
+                if (KEYBOARD_LABELS) {
+                    flashTemporaryAlert(" -- Press space or click to continue, or press 'i' to view inventory -- ", 1500);
+                }
             } else if (theEvent.eventType == KEYSTROKE && theEvent.param1 == INVENTORY_KEY) {
                 for (theItem = packItems->nextItem; theItem != NULL; theItem = theItem->nextItem) {
                     identify(theItem);

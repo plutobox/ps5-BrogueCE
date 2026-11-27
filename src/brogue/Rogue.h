@@ -76,7 +76,14 @@
 #define DELETE_SAVE_FILE_AFTER_LOADING  true
 
 // set to false to disable references to keystrokes (e.g. for a tablet port)
+#ifdef BROGUE_PS5
+// Played with a controller: no letters on buttons, and its own words for "touch".
+#define KEYBOARD_LABELS false
+#define TOUCH_OR_PAD(touchText, padText) padText
+#else
 #define KEYBOARD_LABELS true
+#define TOUCH_OR_PAD(touchText, padText) touchText
+#endif
 
 //#define BROGUE_ASSERTS        // introduces several assert()s -- useful to find certain array overruns and other bugs
 //#define AUDIT_RNG             // VERY slow, but sometimes necessary to debug out-of-sync recording errors
@@ -1226,6 +1233,7 @@ enum tileFlags {
 #define PAGE_DOWN_KEY       63277
 #define PRINTSCREEN_KEY     '\054'
 #define PAD_MENU_KEY        63290 // the controller's Options button: opens the actions menu
+#define PAD_CONTROL_KEY(c)  (63300 + (c)) // the controller sending control-<c> (an ASCII key), e.g. the long search
 
 #define UNKNOWN_KEY         (128+19)
 
@@ -3057,6 +3065,10 @@ extern "C" {
     // defined in the PS5 platform code: a line of text typed with the system keyboard.
     // Returns 1 with the text in answer, 0 if the player cancelled, -1 if the keyboard cannot open.
     int ps5TextInput(const char *prompt, const char *initial, char *answer, int size);
+    // The controller's commands for the help screen, one line each ("    Button  ****what it does"),
+    // made from the same table that maps the buttons. Lines are lineSize bytes apart, from lines.
+    // Returns the number of lines written (at most maxLines).
+    int ps5ControllerHelp(char *lines, int lineSize, int maxLines);
 #endif
     boolean getInputTextString(char *inputText,
                                const char *prompt,
