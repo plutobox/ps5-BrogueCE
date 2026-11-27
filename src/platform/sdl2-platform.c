@@ -303,15 +303,36 @@ static void _gameLoop() {
 
 static long lastDelayTime = 0;
 
+#ifdef BROGUE_PS5
+int ps5PumpInput(void); // ps5main.c: reads the pad; true if input is waiting
+#endif
+
 // Like SDL_Delay, but reduces the delay if time has passed since the last delay
 static void _delayUpTo(short ms) {
     long curTime = SDL_GetTicks();
     long timeDiff = curTime - lastDelayTime;
     ms -= timeDiff;
 
+#ifdef BROGUE_PS5
+    // The pad is read only when SDL pumps events: wait in short steps that
+    // read it, and stop as soon as there is input, so no press is missed.
+    if (ms > 0) {
+        Uint32 end = curTime + ms;
+
+        while (!ps5PumpInput()) {
+            Uint32 now = SDL_GetTicks();
+            if (SDL_TICKS_PASSED(now, end)) {
+                break;
+            }
+            Uint32 left = end - now;
+            SDL_Delay(left < 4 ? left : 4);
+        }
+    }
+#else
     if (ms > 0) {
         SDL_Delay(ms);
     } // else delaying further would go past the time we want to delay until
+#endif
 
     lastDelayTime = SDL_GetTicks();
 }

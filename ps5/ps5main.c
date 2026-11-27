@@ -117,6 +117,39 @@ static GLuint texture, program, vertex_array;
 static int hint_top;            /* first row of the hint bar */
 static SDL_Rect game_dirty;     /* changed pixels since the last upload */
 
+/* Timing: where a slow frame went (drawing, uploading, waiting for the
+ * swap), and how long a button took to reach the screen.  Logged only by
+ * debug builds: one line costs about 70 ms on /data (an unbuffered file),
+ * which would itself be a stall. */
+#ifdef PS5_SCREENSHOT
+#define PERF_LOG 1
+#else
+#define PERF_LOG 0
+#endif
+static Uint64 perf_frame_start;     /* first draw call since the last present */
+static Uint64 perf_upload;          /* ticks spent uploading, this frame */
+static long perf_upload_px;
+static Uint64 perf_input;           /* a button went down, not yet shown */
+static int perf_input_button = -1;
+
+static double perf_ms(Uint64 ticks)
+{
+    return ticks * 1000.0 / (double) SDL_GetPerformanceFrequency();
+}
+
+/* The pad is read only when SDL pumps events: a press and release inside
+ * one gap between reads is never seen.  Long gaps are logged. */
+static Uint64 last_pad_read;
+
+static void note_pad_read(void)
+{
+    Uint64 now = SDL_GetPerformanceCounter();
+
+    if (PERF_LOG && last_pad_read && perf_ms(now - last_pad_read) > 50)
+        printf("perf: input not read for %.1f ms\n", perf_ms(now - last_pad_read));
+    last_pad_read = now;
+}
+
 static PFNGLGENTEXTURESPROC gl_GenTextures;
 static PFNGLBINDTEXTUREPROC gl_BindTexture;
 static PFNGLTEXPARAMETERIPROC gl_TexParameteri;
@@ -140,6 +173,17 @@ static PFNGLBINDVERTEXARRAYPROC gl_BindVertexArray;
 static PFNGLDRAWARRAYSPROC gl_DrawArrays;
 static PFNGLVIEWPORTPROC gl_Viewport;
 static PFNGLACTIVETEXTUREPROC gl_ActiveTexture;
+/* The mapped-buffer presenter (OpenGL 4.4): optional, see setup_frame_buffer. */
+static PFNGLGENBUFFERSPROC gl_GenBuffers;
+static PFNGLBINDBUFFERPROC gl_BindBuffer;
+static PFNGLBINDBUFFERBASEPROC gl_BindBufferBase;
+static PFNGLBUFFERSTORAGEPROC gl_BufferStorage;
+static PFNGLMAPBUFFERRANGEPROC gl_MapBufferRange;
+static PFNGLMEMORYBARRIERPROC gl_MemoryBarrier;
+static PFNGLUNIFORM2IPROC gl_Uniform2i;
+static PFNGLUNIFORM2FPROC gl_Uniform2f;
+static PFNGLDELETEPROGRAMPROC gl_DeleteProgram;
+static Uint8 *frame_pixels;     /* the frame, in GPU-visible memory; or NULL */
 
 #define GL_LOAD(var, name) \
     ((var = (void *) SDL_GL_GetProcAddress(name)) != NULL)
@@ -160,6 +204,35 @@ static const char *fragment_source =
     "out vec4 colour;\n"
     "void main() { colour = vec4(texture(surface, uv).rgb, 1.0); }\n";
 
+/* The frame read straight from a buffer the CPU writes: no texture upload,
+ * which ps5-opengl does on the CPU at about 13 ns a pixel (75 ms for every
+ * full 1080p frame).  Filtered like GL_LINEAR with clamping, by hand. */
+static const char *buffer_vertex_source =
+    "#version 430 core\n"
+    "void main() {\n"
+    "    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+    "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n";
+static const char *buffer_fragment_source =
+    "#version 430 core\n"
+    "layout(std430, binding = 0) readonly buffer Frame { uint pixels[]; };\n"
+    "uniform ivec2 frame_size;\n"
+    "uniform vec2 output_size;\n"
+    "out vec4 colour;\n"
+    "vec3 texel(ivec2 p) {\n"
+    "    p = clamp(p, ivec2(0), frame_size - 1);\n"
+    "    return unpackUnorm4x8(pixels[p.y * frame_size.x + p.x]).rgb;\n"
+    "}\n"
+    "void main() {\n"
+    "    vec2 f = vec2(gl_FragCoord.x, output_size.y - gl_FragCoord.y)\n"
+    "             * vec2(frame_size) / output_size - 0.5;\n"
+    "    ivec2 i = ivec2(floor(f));\n"
+    "    vec2 t = f - vec2(i);\n"
+    "    vec3 top = mix(texel(i), texel(i + ivec2(1, 0)), t.x);\n"
+    "    vec3 bottom = mix(texel(i + ivec2(0, 1)), texel(i + ivec2(1, 1)), t.x);\n"
+    "    colour = vec4(mix(top, bottom, t.y), 1.0);\n"
+    "}\n";
+
 static GLuint compile_shader(GLenum type, const char *source)
 {
     GLuint shader = gl_CreateShader(type);
@@ -173,8 +246,62 @@ static GLuint compile_shader(GLenum type, const char *source)
 
         gl_GetShaderInfoLog(shader, sizeof log, NULL, log);
         printf("brogue: shader compile failed: %s\n", log);
+        return 0;
     }
     return shader;
+}
+
+/* Present from a persistently mapped buffer the shader reads (OpenGL 4.4
+ * buffer storage, 4.3 storage buffers): 0 on success.  On any failure the
+ * texture presenter set up before stays in use. */
+static int setup_frame_buffer(int output_w, int output_h)
+{
+    GLuint buffer, vs, fs, buffer_program;
+    GLint linked = 0;
+    GLsizeiptr size = (GLsizeiptr) screen->pitch * screen->h;
+    const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT
+                             | GL_MAP_COHERENT_BIT;
+
+    if (screen->pitch != screen->w * 4)
+        return -1;
+    if (!GL_LOAD(gl_GenBuffers, "glGenBuffers")
+        || !GL_LOAD(gl_BindBuffer, "glBindBuffer")
+        || !GL_LOAD(gl_BindBufferBase, "glBindBufferBase")
+        || !GL_LOAD(gl_BufferStorage, "glBufferStorage")
+        || !GL_LOAD(gl_MapBufferRange, "glMapBufferRange")
+        || !GL_LOAD(gl_MemoryBarrier, "glMemoryBarrier")
+        || !GL_LOAD(gl_Uniform2i, "glUniform2i")
+        || !GL_LOAD(gl_Uniform2f, "glUniform2f")
+        || !GL_LOAD(gl_DeleteProgram, "glDeleteProgram"))
+        return -1;
+    if (!(vs = compile_shader(GL_VERTEX_SHADER, buffer_vertex_source))
+        || !(fs = compile_shader(GL_FRAGMENT_SHADER, buffer_fragment_source)))
+        return -1;
+    buffer_program = gl_CreateProgram();
+    gl_AttachShader(buffer_program, vs);
+    gl_AttachShader(buffer_program, fs);
+    gl_LinkProgram(buffer_program);
+    gl_GetProgramiv(buffer_program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        gl_DeleteProgram(buffer_program);
+        return -1;
+    }
+    gl_GenBuffers(1, &buffer);
+    gl_BindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    gl_BufferStorage(GL_SHADER_STORAGE_BUFFER, size, screen->pixels, flags);
+    frame_pixels = gl_MapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, size, flags);
+    if (!frame_pixels) {
+        gl_DeleteProgram(buffer_program);
+        return -1;
+    }
+    gl_BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
+    gl_UseProgram(buffer_program);
+    gl_Uniform2i(gl_GetUniformLocation(buffer_program, "frame_size"),
+                 screen->w, screen->h);
+    gl_Uniform2f(gl_GetUniformLocation(buffer_program, "output_size"),
+                 (float) output_w, (float) output_h);
+    program = buffer_program;
+    return 0;
 }
 
 /* The hint bar's height: 56 pixels on a 1080-line screen. */
@@ -189,8 +316,9 @@ static int setup_presenter(void)
 
     if (SDL_GetDesktopDisplayMode(0, &mode) < 0)
         return -1;
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    /* 4.6 for the mapped-buffer presenter; 3.3 is enough for the texture. */
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 6);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
                         SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
@@ -199,8 +327,15 @@ static int setup_presenter(void)
     window = __real_SDL_CreateWindow("Brogue", SDL_WINDOWPOS_UNDEFINED,
                                      SDL_WINDOWPOS_UNDEFINED, mode.w, mode.h,
                                      SDL_WINDOW_OPENGL);
-    if (!window || !(context = SDL_GL_CreateContext(window))
-        || SDL_GL_MakeCurrent(window, context) < 0)
+    if (!window)
+        return -1;
+    if (!(context = SDL_GL_CreateContext(window))) {
+        printf("brogue: no OpenGL 4.6 context (%s); trying 3.3\n", SDL_GetError());
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        context = SDL_GL_CreateContext(window);
+    }
+    if (!context || SDL_GL_MakeCurrent(window, context) < 0)
         return -1;
     SDL_GL_SetSwapInterval(1);
 
@@ -279,16 +414,38 @@ static int setup_presenter(void)
     gl_GenVertexArrays(1, &vertex_array);
     gl_BindVertexArray(vertex_array);
     gl_Viewport(0, 0, mode.w, mode.h);
+    if (setup_frame_buffer(mode.w, mode.h) == 0)
+        printf("brogue: presenting from a mapped buffer (%dx%d to %dx%d)\n",
+               screen->w, screen->h, mode.w, mode.h);
+    else
+        printf("brogue: presenting from a texture\n");
     return 0;
 }
 
 /* A rectangle of a surface the size of `screen` into the texture. */
 static void upload_from(SDL_Surface *surface, const SDL_Rect *r)
 {
+    Uint64 t0 = SDL_GetPerformanceCounter();
+
+    if (frame_pixels) {
+        size_t row = (size_t) screen->pitch, offset;
+        int y;
+
+        for (y = r->y; y < r->y + r->h; y++) {
+            offset = (size_t) y * row + (size_t) r->x * 4;
+            memcpy(frame_pixels + offset, (Uint8 *) surface->pixels + offset,
+                   (size_t) r->w * 4);
+        }
+        perf_upload += SDL_GetPerformanceCounter() - t0;
+        perf_upload_px += (long) r->w * r->h;
+        return;
+    }
     gl_PixelStorei(GL_UNPACK_SKIP_PIXELS, r->x);
     gl_PixelStorei(GL_UNPACK_SKIP_ROWS, r->y);
     gl_TexSubImage2D(GL_TEXTURE_2D, 0, r->x, r->y, r->w, r->h, GL_RGBA,
                      GL_UNSIGNED_BYTE, surface->pixels);
+    perf_upload += SDL_GetPerformanceCounter() - t0;
+    perf_upload_px += (long) r->w * r->h;
 }
 
 /* ---- Text and symbols for the hint bar ---------------------------------- */
@@ -864,38 +1021,78 @@ static int wheel_slice(int x, int y, int count)
 
 /* ---- Showing frames ------------------------------------------------------- */
 
+#ifdef PS5_SCREENSHOT
+/* Debug builds: the last frame shown, readable over FTP; written whole and
+ * renamed, so a reader never sees half a file.  A save takes about half a
+ * second, so at most every three seconds while frames keep coming, a wheel
+ * as it appears, and a frame left pending once the screen goes quiet. */
+static int screenshot_pending;
+
+static void save_screenshot(int idle)
+{
+    static Uint32 saved;
+    static int saved_wheel;
+
+    if (!screenshot_pending)
+        return;
+    if (!(idle ? !saved || SDL_TICKS_PASSED(SDL_GetTicks(), saved + 1000)
+               : !saved || SDL_TICKS_PASSED(SDL_GetTicks(), saved + 3000)
+                 || (wheel_shown && !saved_wheel)))
+        return;
+    {
+        SDL_Surface *snapshot = screen;
+
+        if (wheel_shown) {
+            snapshot = SDL_ConvertSurface(screen, screen->format, 0);
+            if (snapshot) {
+                SDL_Rect destination = wheel_bounds;
+
+                SDL_BlitSurface(compose, &wheel_bounds, snapshot, &destination);
+            }
+        }
+        if (snapshot && SDL_SaveBMP(snapshot, "/data/brogue-screen.tmp") == 0)
+            rename("/data/brogue-screen.tmp", "/data/brogue-screen.bmp");
+        if (snapshot != screen)
+            SDL_FreeSurface(snapshot);
+        saved = SDL_GetTicks();
+        saved_wheel = wheel_shown;
+        screenshot_pending = 0;
+        last_pad_read = 0; /* the save's own half second is not a gap */
+    }
+}
+#endif
+
 static void present(void)
 {
+    Uint64 t0 = SDL_GetPerformanceCounter(), t1;
+    double draw = perf_frame_start ? perf_ms(t0 - perf_frame_start) : 0;
+
+    if (frame_pixels)
+        gl_MemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
     gl_DrawArrays(GL_TRIANGLES, 0, 3);
     SDL_GL_SwapWindow(window);
-#ifdef PS5_SCREENSHOT
-    /* Debug builds: the last frame shown, readable over FTP; written whole
-     * and renamed, so a reader never sees half a file.  At most every three
-     * seconds, as a save takes seconds; a wheel is saved when it appears. */
-    {
-        static Uint32 saved;
-        static int saved_wheel;
-
-        if (!saved || SDL_TICKS_PASSED(SDL_GetTicks(), saved + 3000)
-            || (wheel_shown && !saved_wheel)) {
-            SDL_Surface *snapshot = screen;
-
-            if (wheel_shown) {
-                snapshot = SDL_ConvertSurface(screen, screen->format, 0);
-                if (snapshot) {
-                    SDL_Rect destination = wheel_bounds;
-
-                    SDL_BlitSurface(compose, &wheel_bounds, snapshot, &destination);
-                }
-            }
-            if (snapshot && SDL_SaveBMP(snapshot, "/data/brogue-screen.tmp") == 0)
-                rename("/data/brogue-screen.tmp", "/data/brogue-screen.bmp");
-            if (snapshot != screen)
-                SDL_FreeSurface(snapshot);
-            saved = SDL_GetTicks();
-        }
-        saved_wheel = wheel_shown;
+    t1 = SDL_GetPerformanceCounter();
+    /* Draw time includes the uploads; logged when slow, or after a press. */
+    if (PERF_LOG && (perf_input || draw + perf_ms(t1 - t0) > 25)) {
+        printf("perf: frame %.1f ms (draw+upload %.1f, upload %.1f of %ld px, "
+               "swap %.1f)",
+               draw + perf_ms(t1 - t0), draw, perf_ms(perf_upload),
+               perf_upload_px, perf_ms(t1 - t0));
+        if (perf_input)
+            printf(" button %d shown after %.1f ms", perf_input_button,
+                   perf_ms(t1 - perf_input));
+        printf("\n");
+        /* the line's own write is not a gap in reading the pad */
+        if (last_pad_read)
+            last_pad_read += SDL_GetPerformanceCounter() - t1;
     }
+    perf_input = 0;
+    perf_frame_start = 0;
+    perf_upload = 0;
+    perf_upload_px = 0;
+#ifdef PS5_SCREENSHOT
+    screenshot_pending = 1;
+    save_screenshot(0);
 #endif
 }
 
@@ -1021,6 +1218,9 @@ static void mark_game_dirty(const SDL_Rect *rect)
     SDL_Rect bounds = { 0, 0, game->w, game->h };
     SDL_Rect clipped;
 
+    if (!perf_frame_start)
+        perf_frame_start = SDL_GetPerformanceCounter();
+
     if (!rect)
         game_dirty = bounds;
     else if (SDL_IntersectRect(rect, &bounds, &clipped))
@@ -1085,6 +1285,68 @@ void __wrap_SDL_DestroyTexture(SDL_Texture *texture)
     }
 }
 
+/* BEGIN tinted_blend (test/ps5-blend.c checks it against the plain
+ * per-pixel version, byte for byte). */
+/* Blend rectangle `s` of an ARGB8888 image, tinted by (tr, tg, tb), over
+ * rectangle `d` of an RGBA (bytes R, G, B, A) image, scaling by nearest
+ * texel.  Pixels outside either image are skipped. */
+static void tinted_blend(Uint8 *to_pixels, int to_pitch, int to_w, int to_h,
+                         const Uint8 *from_pixels, int from_pitch, int from_w,
+                         int from_h, Uint8 tr, Uint8 tg, Uint8 tb,
+                         SDL_Rect s, SDL_Rect d)
+{
+    Uint8 lut_r[256], lut_g[256], lut_b[256];
+    int x, y, x0, x1;
+
+    for (x = 0; x < 256; x++) {
+        lut_r[x] = (Uint8) ((unsigned) x * tr / 255);
+        lut_g[x] = (Uint8) ((unsigned) x * tg / 255);
+        lut_b[x] = (Uint8) ((unsigned) x * tb / 255);
+    }
+    /* The columns inside the destination image. */
+    x0 = d.x < 0 ? -d.x : 0;
+    x1 = d.x + d.w > to_w ? to_w - d.x : d.w;
+    for (y = 0; y < d.h; y++) {
+        int dy = d.y + y, sy = s.y + y * s.h / d.h;
+        const Uint32 *from;
+        Uint8 *to;
+
+        if (dy < 0 || dy >= to_h || sy < 0 || sy >= from_h)
+            continue;
+        from = (const Uint32 *) (from_pixels + (size_t) sy * from_pitch);
+        to = to_pixels + (size_t) dy * to_pitch + (size_t) d.x * 4;
+        for (x = x0; x < x1; x++) {
+            int sx = s.w == d.w ? s.x + x : s.x + x * s.w / d.w;
+            Uint32 p;
+            unsigned a;
+            Uint8 *o;
+            int c;
+
+            if (sx < 0 || sx >= from_w)
+                continue;
+            p = from[sx];
+            a = p >> 24;
+            if (!a)
+                continue;
+            o = to + x * 4;
+            if (a == 255) {     /* opaque: the tinted texel itself */
+                o[0] = lut_r[(p >> 16) & 255];
+                o[1] = lut_g[(p >> 8) & 255];
+                o[2] = lut_b[p & 255];
+            } else {
+                c = lut_r[(p >> 16) & 255];
+                o[0] = (Uint8) (o[0] + (c - o[0]) * (int) a / 255);
+                c = lut_g[(p >> 8) & 255];
+                o[1] = (Uint8) (o[1] + (c - o[1]) * (int) a / 255);
+                c = lut_b[p & 255];
+                o[2] = (Uint8) (o[2] + (c - o[2]) * (int) a / 255);
+            }
+            o[3] = 255;
+        }
+    }
+}
+/* END tinted_blend */
+
 /* Blend the source rectangle of a texture, tinted, over `game`. */
 int __wrap_SDL_RenderCopy(SDL_Renderer *r, SDL_Texture *texture,
                           const SDL_Rect *src, const SDL_Rect *dst)
@@ -1092,7 +1354,6 @@ int __wrap_SDL_RenderCopy(SDL_Renderer *r, SDL_Texture *texture,
     struct fake_texture *t = (struct fake_texture *) texture;
     SDL_Rect s = { 0, 0, t->surface->w, t->surface->h };
     SDL_Rect d = { 0, 0, game->w, game->h };
-    int x, y;
 
     (void) r;
     if (src)
@@ -1102,35 +1363,9 @@ int __wrap_SDL_RenderCopy(SDL_Renderer *r, SDL_Texture *texture,
     if (s.w <= 0 || s.h <= 0 || d.w <= 0 || d.h <= 0)
         return 0;
     mark_game_dirty(&d);
-    for (y = 0; y < d.h; y++) {
-        int dy = d.y + y, sy = s.y + y * s.h / d.h;
-        const Uint32 *from;
-        Uint8 *to;
-
-        if (dy < 0 || dy >= game->h || sy < 0 || sy >= t->surface->h)
-            continue;
-        from = (const Uint32 *) ((Uint8 *) t->surface->pixels
-                                 + sy * t->surface->pitch);
-        to = (Uint8 *) game->pixels + dy * game->pitch;
-        for (x = 0; x < d.w; x++) {
-            int dx = d.x + x, sx = s.x + x * s.w / d.w;
-            Uint32 p;
-            unsigned a;
-            Uint8 *o;
-
-            if (dx < 0 || dx >= game->w || sx < 0 || sx >= t->surface->w)
-                continue;
-            p = from[sx];
-            a = p >> 24;
-            if (!a)
-                continue;
-            o = to + dx * 4; /* bytes R, G, B, A */
-            o[0] = (Uint8) (o[0] + ((int) (((p >> 16) & 255) * t->r / 255) - o[0]) * (int) a / 255);
-            o[1] = (Uint8) (o[1] + ((int) (((p >> 8) & 255) * t->g / 255) - o[1]) * (int) a / 255);
-            o[2] = (Uint8) (o[2] + ((int) ((p & 255) * t->b / 255) - o[2]) * (int) a / 255);
-            o[3] = 255;
-        }
-    }
+    tinted_blend(game->pixels, game->pitch, game->w, game->h,
+                 t->surface->pixels, t->surface->pitch, t->surface->w,
+                 t->surface->h, t->r, t->g, t->b, s, d);
     return 0;
 }
 
@@ -1540,6 +1775,7 @@ static int SDLCALL input_filter(void *unused, SDL_Event *e);
 int __real_SDL_PollEvent(SDL_Event *e);
 int __wrap_SDL_PollEvent(SDL_Event *e)
 {
+    note_pad_read();
     while (__real_SDL_PollEvent(e)) {
 #ifdef PS5_SCREENSHOT
         /* handled here, on the thread that draws, as the pad's own are */
@@ -1558,12 +1794,40 @@ int __wrap_SDL_PollEvent(SDL_Event *e)
         return __real_SDL_PollEvent(e);
     if (refresh_hints())
         present();
+#ifdef PS5_SCREENSHOT
+    save_screenshot(1);
+#endif
     return 0;
+}
+
+/* Called by Brogue's waits (sdl2-platform.c, delayUpTo) every few
+ * milliseconds: read the pad, so a short press is never missed between two
+ * polls, and keep the wheel, the repeat and the hints in step.  True when
+ * there is input to act on, which ends the wait early. */
+int ps5PumpInput(void)
+{
+    note_pad_read();
+    SDL_PumpEvents();
+    sync_wheel();
+    repeat_due();
+    if (refresh_hints())
+        present();
+#ifdef PS5_SCREENSHOT
+    if (remote_type
+        && SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, remote_type, remote_type) > 0)
+        return 1;
+#endif
+    return SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_KEYDOWN, SDL_TEXTINPUT) > 0;
 }
 
 static void button_down(int button)
 {
     const struct binding *b;
+
+    if (!perf_input) {
+        perf_input = SDL_GetPerformanceCounter();
+        perf_input_button = button;
+    }
 
     if (held) {
         /* A wheel is held: D-pad steps through it, Circle cancels it,
@@ -1742,10 +2006,9 @@ static Uint32 remote_keys(Uint32 interval, void *unused)
             } else
                 for (e = 0; e < SDL_arraysize(escapes); e++)
                     if (escapes[e].code == c) {
-                        SDL_Keycode k = button_key(escapes[e].button);
-
-                        if (k)
-                            push_key(k);
+                        /* the pad's own path: pressed, then released */
+                        remote_event(SDL_JOYBUTTONDOWN, escapes[e].button, 0);
+                        remote_event(SDL_JOYBUTTONUP, escapes[e].button, 0);
                     }
         } else if (keys[i] == '\n') {
             push_key(SDLK_RETURN);
