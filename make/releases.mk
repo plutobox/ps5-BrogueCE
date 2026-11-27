@@ -13,7 +13,8 @@ endef
 # Flatten bin/ in the Windows archive
 BrogueCE-windows:
 	$(make_release_base)
-	cp -r $(common_bin) bin/{brogue.exe,brogue-cmd.bat} $@
+	cp -r $(common_bin) bin/brogue.exe bin/brogue-cmd.bat $@
+	cp tools/install-brogue-audio.py $@
 
 BrogueCE-macos:
 	$(make_release_base)
@@ -23,7 +24,7 @@ BrogueCE-linux:
 	$(make_release_base)
 	cp brogue $@
 	cp -r --parents $(common_bin) bin/brogue $@
-	cp linux/make-link-for-desktop.sh $@
+	cp linux/make-link-for-desktop.sh tools/install-brogue-audio.py $@
 
 
 # macOS app bundle

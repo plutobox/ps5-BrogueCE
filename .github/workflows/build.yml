@@ -20,7 +20,10 @@ jobs:
 
     - name: "Compile"
       run: |
-        make bin/brogue
+        make bin/brogue bin/brogue-audio-test
+
+    - name: "Smoke test desktop audio"
+      run: python3 test/desktop-audio.py ./bin/brogue-audio-test
 
     - name: "Create artifact"
       run: |
@@ -48,11 +51,18 @@ jobs:
       shell: powershell
       run: |
         $env:path = $env:path + ";" + (Join-Path $pwd.Drive.Root "opt/local/x86_64-w64-mingw32/bin")
-        mingw32-make SDL_CONFIG='sdl2-config --prefix=/opt/local/x86_64-w64-mingw32' SYSTEM=WINDOWS CC=gcc bin/brogue.exe
+        mingw32-make SDL_CONFIG='sdl2-config --prefix=/opt/local/x86_64-w64-mingw32' SYSTEM=WINDOWS CC=gcc bin/brogue.exe bin/brogue-audio-test.exe
+
+    - name: "Smoke test desktop audio"
+      shell: powershell
+      run: |
+        $env:path = $env:path + ";" + (Join-Path $pwd.Drive.Root "opt/local/x86_64-w64-mingw32/bin")
+        python test/desktop-audio.py ./bin/brogue-audio-test.exe
 
     - name: "Create artifact"
       run: |
         mingw32-make SYSTEM=WINDOWS BrogueCE-windows
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         cp SDL2\x86_64-w64-mingw32\bin\SDL2.dll BrogueCE-windows
         cp SDL2_image\x86_64-w64-mingw32\bin\SDL2_image.dll BrogueCE-windows
 

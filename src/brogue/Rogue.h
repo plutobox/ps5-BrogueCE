@@ -2969,6 +2969,7 @@ extern "C" {
     boolean pauseForMilliseconds(short milliseconds, PauseBehavior behavior);
     boolean isApplicationActive(void);
     void nextKeyOrMouseEvent(rogueEvent *returnEvent, boolean textInput, boolean colorsDance);
+    void playItemPickupSound(void);
     void notifyEvent(short eventId, int data1, int data2, const char *str1, const char *str2);
     boolean takeScreenshot(void);
     enum graphicsModes setGraphicsMode(enum graphicsModes mode);
