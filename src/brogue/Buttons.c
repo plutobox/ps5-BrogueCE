@@ -195,6 +195,8 @@ void initializeButtonState(buttonState *state,
 int padContext = PAD_CONTEXT_MAP;
 
 #ifdef BROGUE_PS5
+unsigned padButtonLoopGeneration;
+
 static boolean buttonIsSelectable(const brogueButton *b) {
     return (b->flags & B_DRAW) && (b->flags & B_ENABLED);
 }
@@ -419,6 +421,7 @@ short buttonInputLoop(brogueButton *buttons,
     state.arrowNavigation = true;
 #ifdef BROGUE_PS5
     moveButtonFocus(&state, 0, 1); // the first button is ready: Cross takes it
+    padButtonLoopGeneration++;
 #endif
 
     const int oldPadContext = padContext;
@@ -445,6 +448,9 @@ short buttonInputLoop(brogueButton *buttons,
     } while (button == -1 && !canceled);
 
     padContext = oldPadContext;
+#ifdef BROGUE_PS5
+    padButtonLoopGeneration++;
+#endif
 
     if (returnEvent) {
         *returnEvent = theEvent;

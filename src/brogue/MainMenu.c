@@ -1087,8 +1087,8 @@ static void viewGameStats(void) {
     color continueColor = black;
     applyColorAverage(&continueColor, &goodMessageColor, 100);
 
-    printString(KEYBOARD_LABELS ? "Press space or click to continue." : "Touch anywhere to continue.",
-                (COLS - strLenWithoutEscapes(KEYBOARD_LABELS ? "Press space or click to continue." : "Touch anywhere to continue.")) / 2,
+    printString(KEYBOARD_LABELS ? "Press space or click to continue." : TOUCH_OR_PAD("Touch anywhere to continue.", "Press X to continue."),
+                (COLS - strLenWithoutEscapes(KEYBOARD_LABELS ? "Press space or click to continue." : TOUCH_OR_PAD("Touch anywhere to continue.", "Press X to continue."))) / 2,
                 ROWS - 1, &continueColor, &black, 0);
 
     commitDraws();

@@ -210,7 +210,9 @@ static short actionMenu(short x, boolean playingBack) {
                 strcpy(buttons[buttonCount].text, "  Faster playback  ");
             }
             buttons[buttonCount].hotkey[0] = UP_KEY;
+#ifndef BROGUE_PS5 // the d-pad moves the menu's focus
             buttons[buttonCount].hotkey[1] = UP_ARROW;
+#endif
             buttons[buttonCount].hotkey[2] = NUMPAD_8;
             buttonCount++;
             if (KEYBOARD_LABELS) {
@@ -219,7 +221,9 @@ static short actionMenu(short x, boolean playingBack) {
                 strcpy(buttons[buttonCount].text, "  Slower playback  ");
             }
             buttons[buttonCount].hotkey[0] = DOWN_KEY;
+#ifndef BROGUE_PS5 // the d-pad moves the menu's focus
             buttons[buttonCount].hotkey[1] = DOWN_ARROW;
+#endif
             buttons[buttonCount].hotkey[2] = NUMPAD_2;
             buttonCount++;
             sprintf(buttons[buttonCount].text, "    %s---", darkGrayColorEscape);
@@ -352,11 +356,18 @@ static short actionMenu(short x, boolean playingBack) {
         }
         buttons[buttonCount].hotkey[0] = SEED_KEY;
         buttonCount++;
-        if (KEYBOARD_LABELS) { // No help button if we're not in keyboard mode.
+        if (KEYBOARD_LABELS) {
             sprintf(buttons[buttonCount].text, "  %s?: %sHelp  ", yellowColorEscape, whiteColorEscape);
             buttons[buttonCount].hotkey[0] = BROGUE_HELP_KEY;
             buttonCount++;
         }
+#ifdef BROGUE_PS5
+        else {
+            strcpy(buttons[buttonCount].text, "  Controls  ");
+            buttons[buttonCount].hotkey[0] = BROGUE_HELP_KEY;
+            buttonCount++;
+        }
+#endif
         sprintf(buttons[buttonCount].text, "    %s---", darkGrayColorEscape);
         buttons[buttonCount].flags &= ~B_ENABLED;
         buttonCount++;
@@ -455,6 +466,10 @@ static void initializeMenuButtons(buttonState *state, brogueButton buttons[5]) {
         buttons[i].y = ROWS - 1;
         buttons[i].flags |= B_WIDE_CLICK_AREA;
         buttons[i].flags &= ~B_KEYPRESS_HIGHLIGHT;
+#ifdef BROGUE_PS5
+        // The controller's hint bar shows these commands: the mouse's bar is not drawn (its hotkeys still work).
+        buttons[i].flags &= ~B_DRAW;
+#endif
     }
 
     buttonCount = 0;
@@ -2963,7 +2978,9 @@ void waitForAcknowledgment() {
         nextBrogueEvent(&theEvent, false, false, false);
         if (theEvent.eventType == KEYSTROKE && theEvent.param1 != ACKNOWLEDGE_KEY && theEvent.param1 != ESCAPE_KEY
             && theEvent.param1 != RETURN_KEY) {
-            flashTemporaryAlert(" -- Press space or click to continue -- ", 500);
+            if (KEYBOARD_LABELS) { // a controller's hints already say which button continues
+                flashTemporaryAlert(" -- Press space or click to continue -- ", 500);
+            }
         }
     } while (!(theEvent.eventType == KEYSTROKE && (theEvent.param1 == ACKNOWLEDGE_KEY || theEvent.param1 == ESCAPE_KEY
                                                    || theEvent.param1 == RETURN_KEY)
@@ -3386,7 +3403,9 @@ static short scrollMessageArchive(char messages[MESSAGE_ARCHIVE_LINES][COLS*2], 
                     exit = true;
                     break;
                 default:
-                    flashTemporaryAlert(" -- Press space or click to continue -- ", 500);
+                    if (KEYBOARD_LABELS) {
+                        flashTemporaryAlert(" -- Press space or click to continue -- ", 500);
+                    }
             }
         }
 
@@ -4113,6 +4132,20 @@ char nextKeyPress(boolean textInput) {
 
 void printHelpScreen() {
     short i, j;
+#ifdef BROGUE_PS5
+    // Center the control table within the dungeon display.
+    char helpText[BROGUE_HELP_LINE_COUNT][DCOLS * 3] = {
+        "Controller",
+        "",
+    };
+    const int helpLines = 2 + ps5ControllerHelp(helpText[2], sizeof helpText[0],
+                                                BROGUE_HELP_LINE_COUNT - 4);
+    strcpy(helpText[helpLines + 1], "Cross or Circle to close");
+    const int lineCount = helpLines + 2;
+    const int top = (ROWS - lineCount) / 2;
+#else
+    const int lineCount = BROGUE_HELP_LINE_COUNT;
+    const int top = 0;
     char helpText[BROGUE_HELP_LINE_COUNT][DCOLS*3] = {
         "",
         "",
@@ -4148,6 +4181,7 @@ void printHelpScreen() {
         "",
         "        -- press space or click to continue --"
     };
+#endif
 
     // Replace the "****"s with color escapes.
     for (i=0; i<BROGUE_HELP_LINE_COUNT; i++) {
@@ -4163,16 +4197,32 @@ void printHelpScreen() {
     screenDisplayBuffer dbuf;
     clearDisplayBuffer(&dbuf);
 
-    // Print the text to the dbuf.
-    for (i=0; i<BROGUE_HELP_LINE_COUNT && i < ROWS; i++) {
-        printString(helpText[i], mapToWindowX(1), i, &itemMessageColor, &black, &dbuf);
+    int left = mapToWindowX(1);
+#ifdef BROGUE_PS5
+    int width = 0;
+    for (i = 0; i < lineCount; i++) {
+        width = max(width, strLenWithoutEscapes(helpText[i]));
+    }
+    left = mapToWindowX(max(1, (DCOLS - width) / 2));
+#endif
+    for (i = 0; i < lineCount && top + i < ROWS; i++) {
+        int x = left;
+#ifdef BROGUE_PS5
+        if (i == 0 || i == lineCount - 1) {
+            x += (width - strLenWithoutEscapes(helpText[i])) / 2;
+        }
+#endif
+        printString(helpText[i], x, top + i, &itemMessageColor, &black, &dbuf);
     }
 
     // Set the dbuf opacity.
     for (i=0; i<DCOLS; i++) {
         for (j=0; j<ROWS; j++) {
-            //plotCharWithColor(' ', (windowpos) { mapToWindowX(i), j }, &black, &black);
+#ifdef BROGUE_PS5
+            dbuf.cells[mapToWindowX(i)][j].opacity = 100;
+#else
             dbuf.cells[mapToWindowX(i)][j].opacity = INTERFACE_OPACITY;
+#endif
         }
     }
 
@@ -4270,7 +4320,7 @@ void displayFeatsScreen() {
     sprintf(buf, "%sFailed(-)  %sAchieved(+)  ", failedColorEscape, achievedColorEscape);
     printString(buf, mapToWindowX((DCOLS - FEAT_NAME_LENGTH - strLenWithoutEscapes(buf)) / 2), ROWS-4, &white, &black, &dbuf);
 
-    strcpy(buf,KEYBOARD_LABELS ? "-- press any key to continue --" : "-- touch anywhere to continue --");
+    strcpy(buf,KEYBOARD_LABELS ? "-- press any key to continue --" : TOUCH_OR_PAD("-- touch anywhere to continue --", "-- press X to continue --"));
     printString(buf, mapToWindowX((DCOLS - FEAT_NAME_LENGTH - strLenWithoutEscapes(buf)) / 2), ROWS-2, &itemMessageColor, &black, &dbuf);
 
     // Set the opacity
@@ -4308,7 +4358,7 @@ void printDiscoveriesScreen() {
     printString("-- WANDS --", mapToWindowX(53), y += NUMBER_STAFF_KINDS + 1, &flavorTextColor, &black, &dbuf);
     printDiscoveries(WAND, gameConst->numberWandKinds, G_WAND, mapToWindowX(54), ++y, &dbuf);
 
-    printString(KEYBOARD_LABELS ? "-- press any key to continue --" : "-- touch anywhere to continue --",
+    printString(KEYBOARD_LABELS ? "-- press any key to continue --" : TOUCH_OR_PAD("-- touch anywhere to continue --", "-- press X to continue --"),
                 mapToWindowX(20), mapToWindowY(DROWS-2), &itemMessageColor, &black, &dbuf);
 
     for (i=0; i<COLS; i++) {
@@ -4376,8 +4426,8 @@ void printHighScores(boolean hiliteMostRecent) {
     scoreColor = black;
     applyColorAverage(&scoreColor, &goodMessageColor, 100);
 
-    printString(KEYBOARD_LABELS ? "Press space to continue." : "Touch anywhere to continue.",
-                (COLS - strLenWithoutEscapes(KEYBOARD_LABELS ? "Press space to continue." : "Touch anywhere to continue.")) / 2,
+    printString(KEYBOARD_LABELS ? "Press space to continue." : TOUCH_OR_PAD("Touch anywhere to continue.", "Press X to continue."),
+                (COLS - strLenWithoutEscapes(KEYBOARD_LABELS ? "Press space to continue." : TOUCH_OR_PAD("Touch anywhere to continue.", "Press X to continue."))) / 2,
                 ROWS - 1, &scoreColor, &black, 0);
 
     commitDraws();
@@ -5145,17 +5195,23 @@ unsigned long printCarriedItemDetails(item *theItem,
         }
     }
     // Add invisible previous and next buttons, so up and down arrows can page through items.
+    // On PS5 the arrows (the d-pad) move the focus between the actions instead:
+    // hotkeys are matched first, so these would take every Up and Down.
     // Previous
     buttons[b].flags = B_ENABLED; // clear everything else
     buttons[b].hotkey[0] = UP_KEY;
     buttons[b].hotkey[1] = NUMPAD_8;
+#ifndef BROGUE_PS5
     buttons[b].hotkey[2] = UP_ARROW;
+#endif
     b++;
     // Next
     buttons[b].flags = B_ENABLED; // clear everything else
     buttons[b].hotkey[0] = DOWN_KEY;
     buttons[b].hotkey[1] = NUMPAD_2;
+#ifndef BROGUE_PS5
     buttons[b].hotkey[2] = DOWN_ARROW;
+#endif
     b++;
 
     b = printTextBox(textBuf, x, y, width, &white, &interfaceBoxColor, buttons, b);

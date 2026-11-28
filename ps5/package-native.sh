@@ -115,10 +115,19 @@ done
 # or gets wrong are bound to the platform layer's ps5_ versions: every one
 # the game and its libraries use. A title must not define libc's own names,
 # so they are bound at link time with --defsym. The heap stays ps5-opengl's.
-mapfile -t provided < <(llvm-nm-18 --defined-only "$platform" 2>/dev/null |
+nm=${LLVM_NM:-}
+if [[ -z $nm ]]; then
+    for candidate in llvm-nm-18 llvm-nm-20 llvm-nm-22 /usr/lib/llvm-*/bin/llvm-nm llvm-nm; do
+        if command -v "$candidate" >/dev/null 2>&1; then nm=$candidate; break; fi
+    done
+fi
+[[ -n $nm ]] || die "no llvm-nm found (set LLVM_NM)"
+mapfile -t provided < <("$nm" --defined-only "$platform" 2>/dev/null |
     awk '$2 == "T" && $3 ~ /^ps5_/ { sub(/^ps5_/, "", $3); print $3 }' | sort -u)
-mapfile -t used < <(llvm-nm-18 "${objects[@]}" "${libraries[@]}" 2>/dev/null |
+mapfile -t used < <("$nm" "${objects[@]}" "${libraries[@]}" 2>/dev/null |
     awk 'NF == 2 && ($1 == "U" || $1 == "w") { print $2 }' | sort -u)
+(( ${#provided[@]} )) || die "no ps5_ functions read from $platform with $nm"
+(( ${#used[@]} )) || die "no undefined symbols read from the objects with $nm"
 mapfile -t bound < <(comm -12 <(printf '%s\n' "${provided[@]}") \
     <(printf '%s\n' "${used[@]}") |
     grep -v -x -E 'malloc|calloc|realloc|free|posix_memalign|aligned_alloc|malloc_usable_size|memalign|sysconf|pthread_exit')

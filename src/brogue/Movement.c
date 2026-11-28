@@ -1986,12 +1986,12 @@ boolean explore(short frameDelay) {
     }
 
     if (!rogue.autoPlayingLevel) {
-        message(KEYBOARD_LABELS ? "Exploring... press any key to stop." : "Exploring... touch anywhere to stop.",
+        message(KEYBOARD_LABELS ? "Exploring... press any key to stop." : TOUCH_OR_PAD("Exploring... touch anywhere to stop.", "Exploring... press Circle to stop."),
                 0);
         // A little hack so the exploring message remains bright while exploring and then auto-dims when
         // another message is displayed:
         confirmMessages();
-        printString(KEYBOARD_LABELS ? "Exploring... press any key to stop." : "Exploring... touch anywhere to stop.",
+        printString(KEYBOARD_LABELS ? "Exploring... press any key to stop." : TOUCH_OR_PAD("Exploring... touch anywhere to stop.", "Exploring... press Circle to stop."),
                     mapToWindowX(0), mapToWindowY(-1), &white, &black, NULL);
     }
     rogue.disturbed = false;
@@ -2056,7 +2056,7 @@ void autoPlayLevel(boolean fastForward) {
     rogue.autoPlayingLevel = true;
 
     confirmMessages();
-    message(KEYBOARD_LABELS ? "Playing... press any key to stop." : "Playing... touch anywhere to stop.", 0);
+    message(KEYBOARD_LABELS ? "Playing... press any key to stop." : TOUCH_OR_PAD("Playing... touch anywhere to stop.", "Playing... press Circle to stop."), 0);
 
     // explore until we are not making progress
     do {
