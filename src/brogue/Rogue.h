@@ -2849,6 +2849,7 @@ enum padContexts {
     PAD_CONTEXT_BUTTONS,    // a menu or dialog made of buttons
     PAD_CONTEXT_ACKNOWLEDGE,// a message to dismiss
     PAD_CONTEXT_TEXT,       // a line of text
+    PAD_CONTEXT_DEATH,      // "You die...": look at the pack, or go on
     PAD_CONTEXT_COUNT
 };
 extern int padContext;

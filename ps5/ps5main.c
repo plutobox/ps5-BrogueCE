@@ -33,12 +33,12 @@ extern int brogue_main(int argc, char **argv);
 
 /* sdl2-platform.c: what the player is being asked for (enum padContexts in
  * Rogue.h: the map, the keyboard cursor, aiming, a menu of buttons, a
- * message to dismiss, a line of text). */
+ * message to dismiss, a line of text, the death screen). */
 extern int ps5HintContext(void);
 extern unsigned padButtonLoopGeneration;
 enum {
     CONTEXT_MAP, CONTEXT_CURSOR, CONTEXT_AIM, CONTEXT_BUTTONS,
-    CONTEXT_ACKNOWLEDGE, CONTEXT_TEXT, CONTEXT_COUNT
+    CONTEXT_ACKNOWLEDGE, CONTEXT_TEXT, CONTEXT_DEATH, CONTEXT_COUNT
 };
 
 /* Brogue's own key codes (Rogue.h), for the keys that are not characters. */
@@ -677,11 +677,14 @@ static const char *const button_names[B_COUNT] = {
 struct slice { const char *name; SDL_Keycode key; };
 struct wheel { const char *title; int count; struct slice slices[8]; };
 
-/* What can be done with an item; each then asks which one.  Pairs sit side
- * by side: throw and re-throw, remove and equip. */
+/* What can be done with an item; each then asks which one.  The inventory
+ * is at the top (naming an item is in its details there); pairs sit side by
+ * side: throw and re-throw, remove and equip.  Eight slices, one for each
+ * way a stick points. */
 static const struct wheel item_wheel = { "Items", 8, {
-    { "Apply", 'a' }, { "Throw", 't' }, { "Re-throw", 'T' }, { "Drop", 'd' },
-    { "Name", 'c' }, { "Swap gear", 'w' }, { "Remove", 'r' }, { "Equip", 'e' },
+    { "Inventory", 'i' }, { "Apply", 'a' }, { "Throw", 't' },
+    { "Re-throw", 'T' }, { "Drop", 'd' }, { "Swap gear", 'w' },
+    { "Remove", 'r' }, { "Equip", 'e' },
 } };
 /* Letting time pass. */
 static const struct wheel rest_wheel = { "Rest", 4, {
@@ -697,6 +700,7 @@ static const struct wheel rest_wheel = { "Rest", 4, {
 #define C_BUTTONS IN(CONTEXT_BUTTONS)
 #define C_ACK IN(CONTEXT_ACKNOWLEDGE)
 #define C_TEXT IN(CONTEXT_TEXT)
+#define C_DEATH IN(CONTEXT_DEATH)
 #define C_ANY (~0u)
 
 /* What a button does, for what Brogue is asking.  The first row with the
@@ -721,7 +725,7 @@ static const struct binding bindings[] = {
       "look at a place; again to travel there" },
     { B_SQUARE,   C_MAP, 'x', "Explore", "explore until something comes up" },
     { B_TRIANGLE, C_MAP, 's', "Search", "search for secrets (hold: keep on)" },
-    { B_L2,       C_MAP, 'i', "Pack", "open the pack; hold: the item wheel",
+    { B_L2,       C_MAP, 'i', "Inventory", "the item wheel; let go: your inventory",
       &item_wheel },
     { B_R2,       C_MAP, 'z', "Rest", "rest a turn; hold: the rest wheel",
       &rest_wheel },
@@ -749,6 +753,9 @@ static const struct binding bindings[] = {
     /* A message to dismiss; a line of text typed without the keyboard. */
     { B_CROSS,    C_ACK, SDLK_RETURN, "Continue" },
     { B_CROSS,    C_TEXT, SDLK_RETURN, "Done" },
+    /* "You die...": the pack once more, then on. */
+    { B_TRIANGLE, C_DEATH, 'i', "Inventory" },
+    { B_CROSS,    C_DEATH, ' ', "Continue" },
     { B_CIRCLE,   C_TEXT, SDLK_ESCAPE, "Cancel" },
     /* The d-pad moves whatever there is to move; Cross and Circle are
      * Return and Escape everywhere else. */
@@ -823,6 +830,8 @@ int ps5ControllerHelp(char *lines, int lineSize, int maxLines)
     }
     n = help_line(lines, lineSize, maxLines, n, "",
                   "hold, choose with a stick or D-pad, release to use");
+    n = help_line(lines, lineSize, maxLines, n, "",
+                  "nothing chosen: L2 inventory, R2 rest; Circle cancels");
     n = help_line(lines, lineSize, maxLines, n, "", "");
     n = help_line(lines, lineSize, maxLines, n, "Looking, aiming",
                   "Cross goes there, Triangle the next thing");
@@ -1579,7 +1588,10 @@ int ps5TextInput(const char *prompt, const char *initial, char *answer,
 #define REPEAT_RATE_MS 110
 #define MENU_REPEAT_DELAY_MS 200
 #define MENU_REPEAT_RATE_MS 75
-#define WHEEL_HOLD_MS 160   /* held this long, a wheel button shows its wheel */
+/* Held this long, a wheel button shows its wheel.  L2 and R2 are triggers:
+ * an ordinary pull takes 150-250 ms, so a shorter hold would open the wheel
+ * on what was meant as a tap. */
+#define WHEEL_HOLD_MS 250
 
 static SDL_mutex *rep_lock;
 static SDL_Keycode rep_key;     /* key currently auto-repeating, or 0 */
@@ -1870,10 +1882,12 @@ static void button_up(int button)
         const struct binding *b = held;
 
         held = NULL;
-        if (!wheel_open)
-            push_key(b->key);                           /* a tap */
-        else if (wheel_choice >= 0)
+        /* A trigger pulled slowly opens the wheel: let go with nothing
+         * chosen, it is a tap after all (Circle cancels instead). */
+        if (wheel_open && wheel_choice >= 0)
             push_key(b->wheel->slices[wheel_choice].key);
+        else
+            push_key(b->key);
         wheel_open = 0;
         return;
     }

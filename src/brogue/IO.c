@@ -210,7 +210,9 @@ static short actionMenu(short x, boolean playingBack) {
                 strcpy(buttons[buttonCount].text, "  Faster playback  ");
             }
             buttons[buttonCount].hotkey[0] = UP_KEY;
+#ifndef BROGUE_PS5 // the d-pad moves the menu's focus
             buttons[buttonCount].hotkey[1] = UP_ARROW;
+#endif
             buttons[buttonCount].hotkey[2] = NUMPAD_8;
             buttonCount++;
             if (KEYBOARD_LABELS) {
@@ -219,7 +221,9 @@ static short actionMenu(short x, boolean playingBack) {
                 strcpy(buttons[buttonCount].text, "  Slower playback  ");
             }
             buttons[buttonCount].hotkey[0] = DOWN_KEY;
+#ifndef BROGUE_PS5 // the d-pad moves the menu's focus
             buttons[buttonCount].hotkey[1] = DOWN_ARROW;
+#endif
             buttons[buttonCount].hotkey[2] = NUMPAD_2;
             buttonCount++;
             sprintf(buttons[buttonCount].text, "    %s---", darkGrayColorEscape);
@@ -5191,17 +5195,23 @@ unsigned long printCarriedItemDetails(item *theItem,
         }
     }
     // Add invisible previous and next buttons, so up and down arrows can page through items.
+    // On PS5 the arrows (the d-pad) move the focus between the actions instead:
+    // hotkeys are matched first, so these would take every Up and Down.
     // Previous
     buttons[b].flags = B_ENABLED; // clear everything else
     buttons[b].hotkey[0] = UP_KEY;
     buttons[b].hotkey[1] = NUMPAD_8;
+#ifndef BROGUE_PS5
     buttons[b].hotkey[2] = UP_ARROW;
+#endif
     b++;
     // Next
     buttons[b].flags = B_ENABLED; // clear everything else
     buttons[b].hotkey[0] = DOWN_KEY;
     buttons[b].hotkey[1] = NUMPAD_2;
+#ifndef BROGUE_PS5
     buttons[b].hotkey[2] = DOWN_ARROW;
+#endif
     b++;
 
     b = printTextBox(textBuf, x, y, width, &white, &interfaceBoxColor, buttons, b);
