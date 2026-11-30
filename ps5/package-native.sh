@@ -153,7 +153,7 @@ echo "Bound to the platform layer: ${bound[*]}"
 
 # ps5main.c gives Brogue's tile renderer the OpenGL window, and a software
 # renderer (its own: the SDL has no render subsystem) drawing into an
-# off-screen surface that it presents with OpenGL (and no window surface), and keeps the title alive in place of exit().
+# off-screen surface that it presents with OpenGL (and no window surface), and asks the shell to close the title in place of exit().
 wraps="--wrap=SDL_CreateWindow --wrap=SDL_CreateRenderer --wrap=SDL_GetRenderer"
 wraps+=" --wrap=SDL_SetRenderDrawBlendMode --wrap=SDL_GetRendererInfo"
 wraps+=" --wrap=SDL_GetRendererOutputSize --wrap=SDL_SetRenderDrawColor"
@@ -163,7 +163,8 @@ wraps+=" --wrap=SDL_RenderReadPixels"
 wraps+=" --wrap=SDL_SetWindowFullscreen --wrap=SDL_GetWindowFlags"
 wraps+=" --wrap=SDL_SetWindowSize --wrap=SDL_RestoreWindow --wrap=SDL_SetWindowIcon"
 wraps+=" --wrap=SDL_RenderClear --wrap=SDL_RenderFillRect --wrap=SDL_RenderCopy"
-wraps+=" --wrap=SDL_RenderPresent --wrap=SDL_PollEvent --wrap=exit"
+wraps+=" --wrap=SDL_RenderPresent --wrap=SDL_PollEvent --wrap=SDL_Quit --wrap=exit"
+wraps+=" --wrap=SDL_Init --wrap=SDL_GetWindowSize --wrap=SDL_GetCurrentDisplayMode"
 
 # As in ps5-opengl's folder.py: a bounded heap, prebuilt dependencies, and
 # the app heap's allocator wrappers.

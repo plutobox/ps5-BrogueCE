@@ -11,10 +11,13 @@
  * The game's data is read-only at the title root, /app0 (assets/).  Saves,
  * recordings, scores and settings go under /download0/brogue (ps5_io.h
  * redirects Brogue's relative paths there).  A title may not exit, so exit()
- * waits for the player to close the title from the home screen.
+ * asks the shell to close the title.
  */
 #include <SDL.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <GL/glcorearb.h>
+#include <ps5_opengl_display_modes.h>
 #include <SDL_image.h>
 #include <errno.h>
 #include <math.h>
@@ -36,6 +39,8 @@ extern int brogue_main(int argc, char **argv);
  * message to dismiss, a line of text, the death screen). */
 extern int ps5HintContext(void);
 extern unsigned padButtonLoopGeneration;
+/* IO.c: Brogue's message width and sidebar rows for the text size. */
+extern void ps5ApplyTextZoom(void);
 enum {
     CONTEXT_MAP, CONTEXT_CURSOR, CONTEXT_AIM, CONTEXT_BUTTONS,
     CONTEXT_ACKNOWLEDGE, CONTEXT_TEXT, CONTEXT_DEATH, CONTEXT_COUNT
@@ -99,21 +104,30 @@ DIR *ps5io_opendir(const char *path)
 /* ---- Console services ---------------------------------------------------- */
 
 int sceKernelUsleep(unsigned int microseconds);
+int sceSystemServiceLoadExec(const char *path, const char *const *argv);
 int sceUserServiceInitialize(void *params);
 int sceUserServiceGetForegroundUser(int *user_id);
 
 /* ---- The OpenGL presenter ----------------------------------------------- */
 
-SDL_Window *__real_SDL_CreateWindow(const char *title, int x, int y, int w,
-                                    int h, Uint32 flags);
-
-static SDL_Window *window;
+/* The display is EGL's, opened here at the chosen resolution: ps5-opengl's
+ * SDL driver offers only 1080p.  SDL runs without its video subsystem, for
+ * the pad, events and timers.  Brogue's window is a handle to nothing; the
+ * window calls it makes are answered below. */
+static char window_handle;
+static SDL_Window *const window = (SDL_Window *) &window_handle;
+static EGLDisplay egl_display = EGL_NO_DISPLAY;
+static EGLSurface egl_surface = EGL_NO_SURFACE;
+static EGLContext egl_context = EGL_NO_CONTEXT;
+static int output_w, output_h;  /* the display mode */
 static SDL_Surface *screen;     /* the whole frame: the dungeon, then the hints */
 static SDL_Surface *game;       /* the top of `screen`, which Brogue draws in */
 static SDL_Surface *compose;    /* `screen` with a wheel over it */
 static SDL_Surface *canvas;     /* where the drawing helpers draw */
 static SDL_Renderer *renderer;  /* a software renderer drawing into `game` */
 static GLuint texture, program, vertex_array;
+static GLint frame_size_uniform = -1, output_size_uniform = -1,
+             output_origin_uniform = -1; /* the mapped-buffer presenter's */
 static int hint_top;            /* first row of the hint bar */
 static SDL_Rect game_dirty;     /* changed pixels since the last upload */
 
@@ -186,7 +200,8 @@ static PFNGLDELETEPROGRAMPROC gl_DeleteProgram;
 static Uint8 *frame_pixels;     /* the frame, in GPU-visible memory; or NULL */
 
 #define GL_LOAD(var, name) \
-    ((var = (void *) SDL_GL_GetProcAddress(name)) != NULL)
+    ((var = (void *) eglGetProcAddress(name)) != NULL)
+static PFNGLCLEARPROC gl_Clear;
 
 /* A triangle covering the screen; row 0 of the surface is the top. */
 static const char *vertex_source =
@@ -218,13 +233,15 @@ static const char *buffer_fragment_source =
     "layout(std430, binding = 0) readonly buffer Frame { uint pixels[]; };\n"
     "uniform ivec2 frame_size;\n"
     "uniform vec2 output_size;\n"
+    "uniform vec2 output_origin;\n" /* the viewport's corner, bottom left */
     "out vec4 colour;\n"
     "vec3 texel(ivec2 p) {\n"
     "    p = clamp(p, ivec2(0), frame_size - 1);\n"
     "    return unpackUnorm4x8(pixels[p.y * frame_size.x + p.x]).rgb;\n"
     "}\n"
     "void main() {\n"
-    "    vec2 f = vec2(gl_FragCoord.x, output_size.y - gl_FragCoord.y)\n"
+    "    vec2 f = vec2(gl_FragCoord.x - output_origin.x,\n"
+    "                  output_origin.y + output_size.y - gl_FragCoord.y)\n"
     "             * vec2(frame_size) / output_size - 0.5;\n"
     "    ivec2 i = ivec2(floor(f));\n"
     "    vec2 t = f - vec2(i);\n"
@@ -254,7 +271,7 @@ static GLuint compile_shader(GLenum type, const char *source)
 /* Present from a persistently mapped buffer the shader reads (OpenGL 4.4
  * buffer storage, 4.3 storage buffers): 0 on success.  On any failure the
  * texture presenter set up before stays in use. */
-static int setup_frame_buffer(int output_w, int output_h)
+static int setup_frame_buffer(void)
 {
     GLuint buffer, vs, fs, buffer_program;
     GLint linked = 0;
@@ -296,48 +313,147 @@ static int setup_frame_buffer(int output_w, int output_h)
     }
     gl_BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
     gl_UseProgram(buffer_program);
-    gl_Uniform2i(gl_GetUniformLocation(buffer_program, "frame_size"),
-                 screen->w, screen->h);
-    gl_Uniform2f(gl_GetUniformLocation(buffer_program, "output_size"),
-                 (float) output_w, (float) output_h);
+    frame_size_uniform = gl_GetUniformLocation(buffer_program, "frame_size");
+    output_size_uniform = gl_GetUniformLocation(buffer_program, "output_size");
+    output_origin_uniform = gl_GetUniformLocation(buffer_program, "output_origin");
+    gl_Uniform2i(frame_size_uniform, screen->w, screen->h);
     program = buffer_program;
     return 0;
 }
 
-/* The hint bar's height: 56 pixels on a 1080-line screen. */
-#define HINT_BAR_HEIGHT(h) (((h) * 56 + 540) / 1080)
+/* ---- Display and text size ------------------------------------------------ */
+
+/* Brogue is drawn at 1440p: crisp at the larger text sizes, and a quarter of
+ * 4K's memory and drawing. */
+#define DISPLAY_WIDTH 2560
+#define DISPLAY_HEIGHT 1440
+
+/* ps5-opengl's app heap (malloc) is 128 MiB unless a title asks for more: a
+ * 1440p frame, its compose copy, Brogue's tiles and the tile sheet it keeps
+ * need more than that. */
+const size_t ps5_opengl_heap_size = 256u * 1024u * 1024u;
+size_t ps5_opengl_heap_live_bytes(void);
+
+/* The text size (the Options menu: Text size): the percentage everything is
+ * drawn at, Brogue's grid (tiles.c lays it out) and the hint bar, wheels and
+ * messages drawn here alike.  Kept in STORAGE. */
+#define TEXT_SETTINGS STORAGE "/ps5-text.txt"
+static int text_zoom = 116; // Default to +4 until the player saves a preference.
+
+/* Levels -5 to +5 of 4%: 80% to 120%. */
+#define TEXT_ZOOM_MIN 80
+#define TEXT_ZOOM_MAX 120
+#define TEXT_ZOOM_STEP 4
+
+static int valid_text_zoom(int percent)
+{
+    return percent >= TEXT_ZOOM_MIN && percent <= TEXT_ZOOM_MAX
+           && (percent - 100) % TEXT_ZOOM_STEP == 0;
+}
+
+static void load_text_zoom(void)
+{
+    FILE *f = fopen(TEXT_SETTINGS, "r");
+    int percent = 0;
+
+    if (!f)
+        return;
+    if (fscanf(f, "text=%d", &percent) == 1 && valid_text_zoom(percent))
+        text_zoom = percent;
+    fclose(f);
+    printf("brogue: text size %d%%\n", text_zoom);
+}
+
+static void save_text_zoom(void)
+{
+    FILE *f = fopen(TEXT_SETTINGS ".tmp", "w");
+
+    if (!f)
+        return;
+    fprintf(f, "text=%d\n", text_zoom);
+    if (fclose(f) == 0)
+        rename(TEXT_SETTINGS ".tmp", TEXT_SETTINGS);
+}
+
+/* The frame fills the screen. */
+static void apply_viewport(void)
+{
+    gl_Viewport(0, 0, output_w, output_h);
+    if (output_size_uniform >= 0)
+        gl_Uniform2f(output_size_uniform, (float) output_w, (float) output_h);
+    if (output_origin_uniform >= 0)
+        gl_Uniform2f(output_origin_uniform, 0, 0);
+}
+
+/* EGL at DISPLAY_WIDTH x DISPLAY_HEIGHT, an OpenGL 4.6 core context (3.3 if not), synced
+ * to the display.  0 on success. */
+static int open_display(void)
+{
+    static const EGLint config_attributes[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8, EGL_NONE
+    };
+    static const int versions[][2] = { { 4, 6 }, { 3, 3 } };
+    EGLConfig config;
+    EGLint count = 0;
+    size_t i;
+
+    egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (egl_display == EGL_NO_DISPLAY)
+        return -1;
+    if (!eglSetDisplayModePS5(egl_display, DISPLAY_WIDTH, DISPLAY_HEIGHT)) {
+        printf("brogue: display mode %dx%d refused (EGL error %#x); 1080p\n",
+               DISPLAY_WIDTH, DISPLAY_HEIGHT, eglGetError());
+        eglSetDisplayModePS5(egl_display, 1920, 1080);
+    }
+    if (!eglInitialize(egl_display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_API))
+        return -1;
+    if (!eglChooseConfig(egl_display, config_attributes, &config, 1, &count)
+        || count != 1)
+        return -1;
+    egl_surface = eglCreateWindowSurface(egl_display, config,
+                                         (EGLNativeWindowType) 0, NULL);
+    if (egl_surface == EGL_NO_SURFACE)
+        return -1;
+    for (i = 0; i < SDL_arraysize(versions) && egl_context == EGL_NO_CONTEXT; i++) {
+        const EGLint context_attributes[] = {
+            EGL_CONTEXT_MAJOR_VERSION_KHR, versions[i][0],
+            EGL_CONTEXT_MINOR_VERSION_KHR, versions[i][1],
+            EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR,
+            EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT_KHR, EGL_NONE
+        };
+
+        egl_context = eglCreateContext(egl_display, config, EGL_NO_CONTEXT,
+                                       context_attributes);
+        if (egl_context == EGL_NO_CONTEXT)
+            printf("brogue: no OpenGL %d.%d context (EGL error %#x)\n",
+                   versions[i][0], versions[i][1], eglGetError());
+    }
+    if (egl_context == EGL_NO_CONTEXT
+        || !eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context))
+        return -1;
+    eglSwapInterval(egl_display, 1);
+    if (!eglQuerySurface(egl_display, egl_surface, EGL_WIDTH, &count))
+        return -1;
+    output_w = count;
+    if (!eglQuerySurface(egl_display, egl_surface, EGL_HEIGHT, &count))
+        return -1;
+    output_h = count;
+    printf("brogue: display %dx%d\n", output_w, output_h);
+    return 0;
+}
+
 
 static int setup_presenter(void)
 {
-    SDL_DisplayMode mode;
-    SDL_GLContext context;
     GLint linked = 0;
     int width, height;
 
-    if (SDL_GetDesktopDisplayMode(0, &mode) < 0)
+    if (open_display() != 0) {
+        SDL_SetError("EGL display setup failed (EGL error %#x)", eglGetError());
         return -1;
-    /* 4.6 for the mapped-buffer presenter; 3.3 is enough for the texture. */
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 6);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
-                        SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    /* ps5-opengl's driver supports one fixed window the size of the output.
-     * Brogue's own SDL_CreateWindow is wrapped to return it. */
-    window = __real_SDL_CreateWindow("Brogue", SDL_WINDOWPOS_UNDEFINED,
-                                     SDL_WINDOWPOS_UNDEFINED, mode.w, mode.h,
-                                     SDL_WINDOW_OPENGL);
-    if (!window)
-        return -1;
-    if (!(context = SDL_GL_CreateContext(window))) {
-        printf("brogue: no OpenGL 4.6 context (%s); trying 3.3\n", SDL_GetError());
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-        context = SDL_GL_CreateContext(window);
     }
-    if (!context || SDL_GL_MakeCurrent(window, context) < 0)
-        return -1;
-    SDL_GL_SetSwapInterval(1);
 
     if (!GL_LOAD(gl_GenTextures, "glGenTextures")
         || !GL_LOAD(gl_BindTexture, "glBindTexture")
@@ -361,21 +477,22 @@ static int setup_presenter(void)
         || !GL_LOAD(gl_BindVertexArray, "glBindVertexArray")
         || !GL_LOAD(gl_DrawArrays, "glDrawArrays")
         || !GL_LOAD(gl_Viewport, "glViewport")
-        || !GL_LOAD(gl_ActiveTexture, "glActiveTexture")) {
+        || !GL_LOAD(gl_ActiveTexture, "glActiveTexture")
+        || !GL_LOAD(gl_Clear, "glClear")) {
         SDL_SetError("missing OpenGL function");
         return -1;
     }
 
-    /* Brogue is drawn at no more than 1080p, and scaled up by OpenGL. */
-    width = SDL_min(mode.w, 1920);
-    height = SDL_min(mode.h, 1080);
+    /* Brogue is drawn at the display's own size. */
+    width = output_w;
+    height = output_h;
     /* Bytes R, G, B, A in memory: uploaded as GL_RGBA without conversion. */
     screen = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32,
                                             SDL_PIXELFORMAT_ABGR8888);
     if (!screen)
         return -1;
     SDL_FillRect(screen, NULL, SDL_MapRGB(screen->format, 0, 0, 0));
-    hint_top = height - HINT_BAR_HEIGHT(height);
+    hint_top = height; /* layout_ui() makes room for the hint bar */
     game = SDL_CreateRGBSurfaceWithFormatFrom(screen->pixels, width, hint_top,
                                               32, screen->pitch,
                                               SDL_PIXELFORMAT_ABGR8888);
@@ -413,12 +530,12 @@ static int setup_presenter(void)
     gl_Uniform1i(gl_GetUniformLocation(program, "surface"), 0);
     gl_GenVertexArrays(1, &vertex_array);
     gl_BindVertexArray(vertex_array);
-    gl_Viewport(0, 0, mode.w, mode.h);
-    if (setup_frame_buffer(mode.w, mode.h) == 0)
-        printf("brogue: presenting from a mapped buffer (%dx%d to %dx%d)\n",
-               screen->w, screen->h, mode.w, mode.h);
+    if (setup_frame_buffer() == 0)
+        printf("brogue: presenting from a mapped buffer (%dx%d)\n",
+               screen->w, screen->h);
     else
         printf("brogue: presenting from a texture\n");
+    apply_viewport();
     return 0;
 }
 
@@ -457,18 +574,27 @@ static void upload_from(SDL_Surface *surface, const SDL_Rect *r)
 #define SHEET_TILE_W 128
 #define SHEET_TILE_H 232
 #define SHEET_COLS 16
-#define CELL_W 15
-#define CELL_H 27
 #define FIRST_GLYPH 32
 #define LAST_GLYPH 126
 
-static unsigned char glyph_cover[LAST_GLYPH + 1][CELL_H][CELL_W];
+/* Everything drawn here is laid out for a 1080-line screen at 100% text and
+ * scaled with the display and the text size (layout_ui).  S(n) is n pixels
+ * at 1080p and 100%. */
+static float ui_scale = 1;
+#define S(n) ((int) ((n) * ui_scale + 0.5f))
+static int cell_w = 15, cell_h = 27; /* a letter of the hint bar */
+static unsigned char *glyph_cover;   /* [glyph][cell_h][cell_w] */
+#define COVER(c, y, x) glyph_cover[((size_t) (c) * cell_h + (y)) * cell_w + (x)]
 
 static int load_glyphs(void)
 {
     SDL_Surface *image, *sheet;
     int c, x, y;
 
+    free(glyph_cover);
+    glyph_cover = calloc((size_t) (LAST_GLYPH + 1) * cell_h * cell_w, 1);
+    if (!glyph_cover)
+        return -1;
     image = IMG_Load("/app0/assets/tiles.png");
     if (!image)
         return -1;
@@ -479,13 +605,13 @@ static int load_glyphs(void)
     for (c = FIRST_GLYPH; c <= LAST_GLYPH; c++) {
         int column = c % SHEET_COLS, row = c / SHEET_COLS;
 
-        for (y = 0; y < CELL_H; y++) {
-            for (x = 0; x < CELL_W; x++) {
+        for (y = 0; y < cell_h; y++) {
+            for (x = 0; x < cell_w; x++) {
                 /* the source pixels that fall in this cell */
-                int x0 = x * SHEET_TILE_W / CELL_W;
-                int x1 = (x + 1) * SHEET_TILE_W / CELL_W;
-                int y0 = y * SHEET_TILE_H / CELL_H;
-                int y1 = (y + 1) * SHEET_TILE_H / CELL_H;
+                int x0 = x * SHEET_TILE_W / cell_w;
+                int x1 = (x + 1) * SHEET_TILE_W / cell_w;
+                int y0 = y * SHEET_TILE_H / cell_h;
+                int y1 = (y + 1) * SHEET_TILE_H / cell_h;
                 unsigned sum = 0, count = 0;
                 int sx, sy;
 
@@ -496,7 +622,7 @@ static int load_glyphs(void)
                     for (sx = x0; sx < x1; sx++, count++)
                         sum += (line[column * SHEET_TILE_W + sx] >> 8) & 0xff;
                 }
-                glyph_cover[c][y][x] = count ? (unsigned char) (sum / count) : 0;
+                COVER(c, y, x) = count ? (unsigned char) (sum / count) : 0;
             }
         }
     }
@@ -529,17 +655,17 @@ static int draw_glyph(int x, int y, unsigned char c, rgb colour)
 {
     int dx, dy;
 
-    if (c < FIRST_GLYPH || c > LAST_GLYPH)
-        return x + CELL_W;
-    for (dy = 0; dy < CELL_H; dy++)
-        for (dx = 0; dx < CELL_W; dx++)
-            blend_pixel(x + dx, y + dy, colour, glyph_cover[c][dy][dx] / 255.0f);
-    return x + CELL_W;
+    if (c < FIRST_GLYPH || c > LAST_GLYPH || !glyph_cover)
+        return x + cell_w;
+    for (dy = 0; dy < cell_h; dy++)
+        for (dx = 0; dx < cell_w; dx++)
+            blend_pixel(x + dx, y + dy, colour, COVER(c, dy, dx) / 255.0f);
+    return x + cell_w;
 }
 
 static int text_width(const char *s)
 {
-    return (int) strlen(s) * CELL_W;
+    return (int) strlen(s) * cell_w;
 }
 
 static int draw_text(int x, int y, const char *s, rgb colour)
@@ -550,7 +676,7 @@ static int draw_text(int x, int y, const char *s, rgb colour)
 }
 
 /* The DualSense's face buttons, drawn as outlines in their PlayStation
- * colours inside a square box of CELL_H pixels. */
+ * colours inside a square box of cell_h pixels. */
 enum symbol { S_CROSS, S_CIRCLE, S_SQUARE, S_TRIANGLE };
 
 static float clampf(float v, float lo, float hi)
@@ -571,12 +697,12 @@ static float segment_distance(float px, float py, float ax, float ay,
 
 static void draw_symbol(int x, int y, enum symbol symbol, rgb colour)
 {
-    const float size = CELL_H, centre = size / 2, stroke = 2.6f;
+    const float size = (float) cell_h, centre = size / 2, stroke = 2.6f * ui_scale;
     const float r = size * 0.36f;
     int px, py, sx, sy;
 
-    for (py = 0; py < CELL_H; py++) {
-        for (px = 0; px < CELL_H; px++) {
+    for (py = 0; py < cell_h; py++) {
+        for (px = 0; px < cell_h; px++) {
             float cover = 0;
 
             /* 3x3 samples per pixel for smooth edges */
@@ -628,30 +754,30 @@ static void draw_symbol(int x, int y, enum symbol symbol, rgb colour)
     }
 }
 
-/* A button named in words (L1, D-pad, Options): a rounded outline round it. */
+/* A button named in words (L1, D-pad, Options): a rounded outline round it,
+ * 2 pixels wide at the sides and 1 at the top and bottom at 1080p. */
 static int draw_badge(int x, int y, const char *label, rgb colour)
 {
-    int w = text_width(label) + 14, h = CELL_H + 2, i;
+    int w = text_width(label) + S(14), h = cell_h + S(2);
+    float side = 2 * ui_scale, edge = ui_scale, radius = 3 * ui_scale;
+    float hx = w / 2.0f, hy = h / 2.0f;
+    int px, py;
 
-    for (i = 3; i < w - 3; i++) {
-        blend_pixel(x + i, y - 1, colour, 0.9f);
-        blend_pixel(x + i, y + h - 2, colour, 0.9f);
+    y -= S(1);
+    for (py = 0; py < h; py++) {
+        for (px = 0; px < w; px++) {
+            /* distance inside the rounded box, and the stroke there */
+            float fx = fabsf(px + 0.5f - hx), fy = fabsf(py + 0.5f - hy);
+            float qx = fx - (hx - radius), qy = fy - (hy - radius);
+            float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
+            float d = sqrtf(ox * ox + oy * oy) + SDL_min(SDL_max(qx, qy), 0) - radius;
+            float stroke = hx - fx < hy - fy ? side : edge; /* the nearer edge's */
+            float cover = clampf(SDL_min(0.5f - d, stroke + d + 0.5f), 0, 1);
+
+            blend_pixel(x + px, y + py, colour, cover * 0.9f);
+        }
     }
-    for (i = 3; i < h - 4; i++) {
-        blend_pixel(x, y + i, colour, 0.9f);
-        blend_pixel(x + 1, y + i, colour, 0.9f);
-        blend_pixel(x + w - 1, y + i, colour, 0.9f);
-        blend_pixel(x + w - 2, y + i, colour, 0.9f);
-    }
-    blend_pixel(x + 1, y, colour, 0.9f);
-    blend_pixel(x + 2, y - 1, colour, 0.9f);
-    blend_pixel(x + w - 2, y, colour, 0.9f);
-    blend_pixel(x + w - 3, y - 1, colour, 0.9f);
-    blend_pixel(x + 1, y + h - 3, colour, 0.9f);
-    blend_pixel(x + 2, y + h - 2, colour, 0.9f);
-    blend_pixel(x + w - 2, y + h - 3, colour, 0.9f);
-    blend_pixel(x + w - 3, y + h - 2, colour, 0.9f);
-    draw_text(x + 7, y + 1, label, colour);
+    draw_text(x + S(7), y + S(2), label, colour);
     return x + w;
 }
 
@@ -906,9 +1032,9 @@ static int hint_context = -1;
 
 static int hint_width(const struct hint *h)
 {
-    int w = h->symbol >= 0 ? CELL_H : text_width(h->button) + 14;
+    int w = h->symbol >= 0 ? cell_h : text_width(h->button) + S(14);
 
-    return w + 12 + text_width(h->action);
+    return w + S(12) + text_width(h->action);
 }
 
 static void fill_rect(int x, int y, int w, int h, rgb colour)
@@ -926,15 +1052,15 @@ static void draw_hints(int context)
     const rgb rule = { 52, 58, 88 };
     int bar_height = screen->h - hint_top;
     int count = collect_hints(context, set, (int) SDL_arraysize(set));
-    int gap = 44, total = 0, i;
-    int x, y = hint_top + (bar_height - CELL_H) / 2 + 1;
+    int gap = S(44), total = 0, i;
+    int x, y = hint_top + (bar_height - cell_h) / 2 + S(1);
 
     fill_rect(0, hint_top, screen->w, bar_height, bar_background);
-    fill_rect(0, hint_top, screen->w, 2, rule);
+    fill_rect(0, hint_top, screen->w, S(2), rule);
     for (i = 0; i < count; i++)
         total += hint_width(&set[i]);
-    if (count > 1 && total + gap * (count - 1) > screen->w - 64)
-        gap = SDL_max(14, (screen->w - 64 - total) / (count - 1));
+    if (count > 1 && total + gap * (count - 1) > screen->w - S(64))
+        gap = SDL_max(S(14), (screen->w - S(64) - total) / (count - 1));
     if (count > 1)
         total += gap * (count - 1);
     x = (screen->w - total) / 2;
@@ -945,11 +1071,11 @@ static void draw_hints(int context)
             x += gap;
         if (h->symbol >= 0) {
             draw_symbol(x, y, (enum symbol) h->symbol, symbol_colour[h->symbol]);
-            x += CELL_H;
+            x += cell_h;
         } else {
             x = draw_badge(x, y, h->button, named_colour);
         }
-        x = draw_text(x + 12, y, h->action, bar_text);
+        x = draw_text(x + S(12), y, h->action, bar_text);
     }
 }
 
@@ -982,13 +1108,13 @@ static SDL_Rect draw_wheel_slice(const struct wheel *w, int i, int selected)
     int radius = wheel_bounds.w / 2;
     float angle = (float) (2 * M_PI * i / w->count);
     float dx = sinf(angle), dy = cosf(angle);
-    int bw = text_width(w->slices[i].name) + 28, bh = CELL_H + 18;
+    int bw = text_width(w->slices[i].name) + S(28), bh = cell_h + S(18);
     float reach = radius * 0.88f - (fabsf(dx) * bw + fabsf(dy) * bh) / 2;
     SDL_Rect badge = { cx + (int) (dx * reach) - bw / 2,
                        cy - (int) (dy * reach) - bh / 2, bw, bh };
 
     fill_rect(badge.x, badge.y, badge.w, badge.h, selected ? chosen_colour : slice_colour);
-    draw_text(badge.x + 14, badge.y + 9, w->slices[i].name, selected ? bar_text : bar_dim);
+    draw_text(badge.x + S(14), badge.y + S(9), w->slices[i].name, selected ? bar_text : bar_dim);
     return badge;
 }
 
@@ -998,7 +1124,7 @@ static void draw_wheel(const struct binding *b, int choice)
     const struct wheel *w = b->wheel;
     const rgb rim = { 70, 78, 120 };
     int cx = screen->w / 2, cy = hint_top / 2;
-    int radius = SDL_min(SDL_min(cx, cy) - 16, 340);
+    int radius = SDL_min(SDL_min(cx, cy) - S(16), S(340));
     int hub = radius * 3 / 10;
 
     wheel_bounds = (SDL_Rect) {cx - radius, cy - radius, 2 * radius + 1, 2 * radius + 1};
@@ -1008,13 +1134,13 @@ static void draw_wheel(const struct binding *b, int choice)
                (size_t) wheel_bounds.w * 4);
     }
     fill_disc(cx, cy, radius, rim);
-    fill_disc(cx, cy, radius - 2, bar_background);
+    fill_disc(cx, cy, radius - S(2), bar_background);
     fill_disc(cx, cy, hub, rim);
-    fill_disc(cx, cy, hub - 2, bar_background);
+    fill_disc(cx, cy, hub - S(2), bar_background);
     for (int i = 0; i < w->count; i++)
         draw_wheel_slice(w, i, i == choice);
-    draw_text(cx - text_width(w->title) / 2, cy - CELL_H, w->title, bar_text);
-    draw_text(cx - text_width(button_names[b->button]) / 2, cy + 4,
+    draw_text(cx - text_width(w->title) / 2, cy - cell_h, w->title, bar_text);
+    draw_text(cx - text_width(button_names[b->button]) / 2, cy + S(4),
               button_names[b->button], bar_dim);
 }
 
@@ -1077,13 +1203,18 @@ static void save_screenshot(int idle)
 
 static void present(void)
 {
+    static int frames;
     Uint64 t0 = SDL_GetPerformanceCounter(), t1;
+
+    if (++frames == 60) /* the title screen is up: what this resolution costs */
+        printf("brogue: heap %zu MiB in use at %dx%d\n",
+               ps5_opengl_heap_live_bytes() >> 20, output_w, output_h);
     double draw = perf_frame_start ? perf_ms(t0 - perf_frame_start) : 0;
 
     if (frame_pixels)
         gl_MemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
     gl_DrawArrays(GL_TRIANGLES, 0, 3);
-    SDL_GL_SwapWindow(window);
+    eglSwapBuffers(egl_display, egl_surface);
     t1 = SDL_GetPerformanceCounter();
     /* Draw time includes the uploads; logged when slow, or after a press. */
     if (PERF_LOG && (perf_input || draw + perf_ms(t1 - t0) > 25)) {
@@ -1400,17 +1531,46 @@ int __wrap_SDL_RenderReadPixels(SDL_Renderer *r, const SDL_Rect *rect,
     return 0;
 }
 
-/* The window is fixed, full screen and without an icon. */
+/* The window is the display: fixed, full screen and without an icon. */
 int __wrap_SDL_SetWindowFullscreen(SDL_Window *w, Uint32 flags)
 {
     (void) w, (void) flags;
     return 0;
 }
 
-Uint32 __real_SDL_GetWindowFlags(SDL_Window *w);
 Uint32 __wrap_SDL_GetWindowFlags(SDL_Window *w)
 {
-    return __real_SDL_GetWindowFlags(w) | SDL_WINDOW_FULLSCREEN_DESKTOP;
+    (void) w;
+    return SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_FULLSCREEN_DESKTOP;
+}
+
+void __wrap_SDL_GetWindowSize(SDL_Window *w, int *width, int *height)
+{
+    (void) w;
+    if (width)
+        *width = screen->w;
+    if (height)
+        *height = screen->h;
+}
+
+int __wrap_SDL_GetCurrentDisplayMode(int index, SDL_DisplayMode *mode)
+{
+    (void) index;
+    memset(mode, 0, sizeof *mode);
+    mode->format = SDL_PIXELFORMAT_ABGR8888;
+    mode->w = screen->w;
+    mode->h = screen->h;
+    mode->refresh_rate = 60;
+    return 0;
+}
+
+/* SDL without its video subsystem: the display is EGL's (open_display). */
+int __real_SDL_Init(Uint32 flags);
+int __wrap_SDL_Init(Uint32 flags)
+{
+    if (flags & SDL_INIT_VIDEO)
+        flags = (flags & ~SDL_INIT_VIDEO) | SDL_INIT_EVENTS;
+    return __real_SDL_Init(flags);
 }
 
 void __wrap_SDL_SetWindowSize(SDL_Window *w, int width, int height)
@@ -2124,17 +2284,12 @@ static Uint32 remote_keys(Uint32 interval, void *unused)
 
 /* ---- Leaving --------------------------------------------------------------- */
 
-extern void writeSettingsToConfig(void);
-static int brogue_started; /* its settings are loaded: safe to write them back */
-
-/* Brogue has saved or ended the game: say so, and how to leave. */
+/* Brogue has saved or ended the game: say goodbye before the title closes. */
 static void farewell(int status)
 {
     const char *headline = status == 0 ? "Until next time."
                                        : "Brogue has stopped.";
-    const char *advice = "Press the PS button and close Brogue to leave.";
     SDL_Rect all;
-    int y;
 
     if (!screen)
         return;
@@ -2142,29 +2297,87 @@ static void farewell(int status)
     all.w = screen->w;
     all.h = screen->h;
     fill_rect(0, 0, screen->w, screen->h, bar_background);
-    y = screen->h / 2 - 48;
-    draw_text((screen->w - text_width(headline)) / 2, y, headline, bar_text);
-    draw_text((screen->w - text_width(advice)) / 2, y + 64, advice, bar_dim);
+    draw_text((screen->w - text_width(headline)) / 2, screen->h / 2 - S(16),
+              headline, bar_text);
     upload_from(screen, &all);
     hint_context = -2; /* no hint bar over the message */
     present();
 }
 
-/* A native title may not exit: exit() raises SIGSYS.  Brogue has saved or
- * ended the game by now; save its settings (it does so with atexit, which
- * this does not reach), then wait for the player to close the title. */
+/* ---- Text size (the Options menu, IO.c) ---------------------------------- */
+
+/* The hint bar's height, its letters and the game area above it (Brogue's)
+ * at the text size; the frame is cleared and drawn again. */
+static void layout_ui(void)
+{
+    static const rgb black = { 0, 0, 0 };
+    SDL_Rect all = { 0, 0, screen->w, screen->h };
+
+    ui_scale = screen->h / 1080.0f * text_zoom / 100.0f;
+    cell_w = S(15);
+    cell_h = S(27);
+    hint_top = screen->h - S(56);
+    game->h = hint_top; /* a view of `screen`'s rows: only its height changes */
+    SDL_SetClipRect(game, NULL);
+    if (load_glyphs() != 0)
+        printf("brogue: no hint font: %s\n", IMG_GetError());
+    canvas = screen;
+    fill_rect(0, 0, screen->w, screen->h, black);
+    upload_from(screen, &all);
+    game_dirty = (SDL_Rect) { 0, 0, 0, 0 };
+    hint_context = -1; /* the bar is drawn again with the next frame */
+}
+
+int ps5TextZoom(void)
+{
+    return text_zoom;
+}
+
+void ps5SetTextZoom(int percent)
+{
+    percent = SDL_max(TEXT_ZOOM_MIN, SDL_min(TEXT_ZOOM_MAX, percent));
+    if (!valid_text_zoom(percent) || percent == text_zoom)
+        return;
+    text_zoom = percent;
+    save_text_zoom();
+    layout_ui();
+    ps5ApplyTextZoom(); /* Brogue: its message width and sidebar rows */
+    printf("brogue: text size %d%%\n", text_zoom);
+}
+
+extern void writeSettingsToConfig(void);
+static int brogue_started; /* its settings are loaded: safe to write them back */
+
+/* Brogue calls SDL_Quit() just before exit() (sdl2-platform.c).  Doing so
+ * would close the display that farewell() draws on, and the shell releases
+ * everything when it closes the title: do nothing. */
+void __wrap_SDL_Quit(void)
+{
+}
+
+/* A native title may not exit: exit() raises SIGSYS, and returning from
+ * _start faults.  The only clean ending is to ask the shell to close the
+ * title, which brings the home screen back.
+ *
+ * Brogue reaches exit() after it has saved or ended the game.  Save the
+ * settings (Brogue does so with atexit, which this does not reach), flush
+ * the log, say goodbye, and ask to be closed. */
 void __wrap_exit(int status)
 {
-    printf("brogue: exited (status %d) from %p; brogue_main is at %p; close it "
-           "from the home screen\n", status, __builtin_return_address(0),
-           (void *) brogue_main);
-    printf("brogue: last SDL error: %s\n", SDL_GetError());
+    int rc;
+
+    printf("brogue: exited (status %d) from %p; brogue_main is at %p\n",
+           status, __builtin_return_address(0), (void *) brogue_main);
     if (brogue_started)
         writeSettingsToConfig();
     fflush(NULL);
     farewell(status);
-    for (;;)
-        sceKernelUsleep(1000000);
+    sceKernelUsleep(1500000); /* long enough to read it */
+    rc = sceSystemServiceLoadExec("exit", NULL);
+    printf("brogue: asked the shell to close the title (rc %#x)\n", rc);
+    fflush(NULL);
+    for (;;) /* the shell closes the title asynchronously */
+        sceKernelUsleep(100000);
 }
 
 int main(int argc, char **argv)
@@ -2185,13 +2398,16 @@ int main(int argc, char **argv)
 
     SDL_SetMainReady();
     mkdir(STORAGE, 0755);
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_TIMER) != 0
+    load_text_zoom();
+    /* No SDL window has the focus (there is none): let the pad's events through. */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    if (SDL_Init(SDL_INIT_EVENTS | SDL_INIT_JOYSTICK | SDL_INIT_TIMER) != 0
         || setup_presenter() != 0) {
         printf("brogue: display setup failed: %s\n", SDL_GetError());
         __wrap_exit(1);
     }
-    if (load_glyphs() != 0)
-        printf("brogue: no hint font: %s\n", IMG_GetError());
+    layout_ui();
+    ps5ApplyTextZoom();
     rep_lock = SDL_CreateMutex();
     SDL_SetEventFilter(input_filter, NULL);
     for (i = 0; i < SDL_NumJoysticks(); i++)

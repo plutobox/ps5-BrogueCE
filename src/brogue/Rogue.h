@@ -179,6 +179,13 @@ typedef struct windowpos {
                                                             // another line at the bottom for the menu bar.
 
 #define STAT_BAR_WIDTH          20          // number of characters in the stats bar to the left of the map
+#ifdef BROGUE_PS5
+#define MESSAGE_COLUMNS         ps5MessageColumns   // columns of the message lines that fit (text size)
+#define SIDEBAR_ROWS            ps5SidebarRows      // rows of the sidebar that fit (text size)
+#else
+#define MESSAGE_COLUMNS         DCOLS
+#define SIDEBAR_ROWS            ROWS
+#endif
 
 #define LOS_SLOPE_GRANULARITY   32768       // how finely we divide up the squares when calculating slope;
                                             // higher numbers mean fewer artifacts but more memory and processing
@@ -2815,6 +2822,9 @@ enum BUTTON_FLAGS {
     B_HOVER_ENABLED         = Fl(3),
     B_WIDE_CLICK_AREA       = Fl(4),
     B_KEYPRESS_HIGHLIGHT    = Fl(5),
+#ifdef BROGUE_PS5
+    B_PS5_ADJUST            = Fl(6),    // left and right adjust it (buttonInputLoop returns it, with ps5AdjustStep)
+#endif
 };
 
 typedef struct buttonState {
@@ -3071,6 +3081,31 @@ extern "C" {
     // made from the same table that maps the buttons. Lines are lineSize bytes apart, from lines.
     // Returns the number of lines written (at most maxLines).
     int ps5ControllerHelp(char *lines, int lineSize, int maxLines);
+
+    // Text size (the Options menu): the percentage the whole interface is drawn at, 80 to 120 in
+    // steps of 4. The sidebar, messages and flavor line keep to the screen's edges; larger text
+    // shows part of the map, which follows the player, and smaller text centres the map in the
+    // room it gets (tiles.c, PS5 layout). Defined in the PS5 platform code; out-of-range values clamp.
+    int ps5TextZoom(void);
+    void ps5SetTextZoom(int percent);
+    // What that leaves Brogue (IO.c): message columns and sidebar rows that fit on the screen.
+    extern short ps5MessageColumns, ps5SidebarRows;
+    void ps5ApplyTextZoom(void); // recomputes them, and redraws what depends on them
+    // While above zero, a screen that needs the whole grid is up (the title screen, help, feats,
+    // discoveries, high scores, the message archive, the death screen): it is drawn at 100%.
+    extern short ps5FullViewDepth;
+    // Above zero while the game is being played (mainInputLoop): only then does the text size lay the
+    // screen out (a saved game leaves gameInProgress set on the title screen).
+    extern short ps5PlayDepth;
+    // The menus on screen (buttonInputLoop), innermost last: the view pans to keep them in sight.
+    // A B_PS5_ADJUST button returned by buttonInputLoop: -1 or 1 for left or right, 0 for Cross.
+    extern short ps5AdjustStep;
+    // The button the next buttonInputLoop starts on, instead of the first (-1: the first).
+    extern short ps5NextMenuFocus;
+    #define PS5_MENU_STACK 8
+    extern short ps5MenuDepth;
+    extern const SavedDisplayBuffer *ps5OverlayBackground;
+    extern windowpos ps5MenuOrigin[PS5_MENU_STACK], ps5MenuSize[PS5_MENU_STACK];
 #endif
     boolean getInputTextString(char *inputText,
                                const char *prompt,
