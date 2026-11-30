@@ -2040,14 +2040,40 @@ static Uint32 remote_keys(Uint32 interval, void *unused)
 extern void writeSettingsToConfig(void);
 static int brogue_started; /* its settings are loaded: safe to write them back */
 
+/* Brogue has saved or ended the game: say goodbye before the title closes. */
+static void farewell(int status)
+{
+    const char *headline = status == 0 ? "Until next time."
+                                       : "Brogue has stopped.";
+    SDL_Rect all;
+
+    if (!screen)
+        return;
+    all.x = all.y = 0;
+    all.w = screen->w;
+    all.h = screen->h;
+    fill_rect(0, 0, screen->w, screen->h, bar_background);
+    draw_text((screen->w - text_width(headline)) / 2, screen->h / 2 - 16,
+              headline, bar_text);
+    upload_from(screen, &all);
+    hint_context = -2; /* no hint bar over the message */
+    present();
+}
+
+/* Brogue calls SDL_Quit() just before exit() (sdl2-platform.c).  Doing so
+ * would close the display that farewell() draws on, and the shell releases
+ * everything when it closes the title: do nothing. */
+void __wrap_SDL_Quit(void)
+{
+}
+
 /* A native title may not exit: exit() raises SIGSYS, and returning from
  * _start faults.  The only clean ending is to ask the shell to close the
  * title, which brings the home screen back.
  *
- * Brogue reaches exit() after it has saved or ended the game, and after
- * SDL_Quit() (sdl2-platform.c), which has already closed the display: draw
- * nothing here.  Save the settings (Brogue does so with atexit, which this
- * does not reach), flush the log, and ask to be closed. */
+ * Brogue reaches exit() after it has saved or ended the game.  Save the
+ * settings (Brogue does so with atexit, which this does not reach), flush
+ * the log, say goodbye, and ask to be closed. */
 void __wrap_exit(int status)
 {
     int rc;
@@ -2057,6 +2083,8 @@ void __wrap_exit(int status)
     if (brogue_started)
         writeSettingsToConfig();
     fflush(NULL);
+    farewell(status);
+    sceKernelUsleep(1500000); /* long enough to read it */
     rc = sceSystemServiceLoadExec("exit", NULL);
     printf("brogue: asked the shell to close the title (rc %#x)\n", rc);
     fflush(NULL);
