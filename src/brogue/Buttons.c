@@ -193,6 +193,7 @@ void initializeButtonState(buttonState *state,
 }
 
 int padContext = PAD_CONTEXT_MAP;
+short ps5AdjustStep = 0, ps5NextMenuFocus = -1;
 
 #ifdef BROGUE_PS5
 unsigned padButtonLoopGeneration;
@@ -420,12 +421,27 @@ short buttonInputLoop(brogueButton *buttons,
     initializeButtonState(&state, buttons, buttonCount, winX, winY, winWidth, winHeight);
     state.arrowNavigation = true;
 #ifdef BROGUE_PS5
-    moveButtonFocus(&state, 0, 1); // the first button is ready: Cross takes it
+    if (ps5NextMenuFocus >= 0 && ps5NextMenuFocus < buttonCount) {
+        state.buttonFocused = ps5NextMenuFocus; // back on the button just used
+    } else {
+        moveButtonFocus(&state, 0, 1); // the first button is ready: Cross takes it
+    }
+    ps5NextMenuFocus = -1;
+    ps5AdjustStep = 0;
     padButtonLoopGeneration++;
 #endif
 
     const int oldPadContext = padContext;
     padContext = PAD_CONTEXT_BUTTONS;
+#ifdef BROGUE_PS5
+    // With larger text, the view pans to keep this menu on the screen (tiles.c).
+    const boolean tracked = winWidth > 0 && winHeight > 0 && ps5MenuDepth < PS5_MENU_STACK;
+    if (tracked) {
+        ps5MenuOrigin[ps5MenuDepth] = (windowpos){ winX, winY };
+        ps5MenuSize[ps5MenuDepth] = (windowpos){ winWidth, winHeight };
+        ps5MenuDepth++;
+    }
+#endif
 
     do {
         screenDisplayBuffer dbuf;
@@ -439,6 +455,17 @@ short buttonInputLoop(brogueButton *buttons,
         // Get input.
         nextBrogueEvent(&theEvent, true, false, false);
 
+#ifdef BROGUE_PS5
+        // Left and right on a setting adjust it.
+        if (theEvent.eventType == KEYSTROKE && (theEvent.param1 == LEFT_ARROW || theEvent.param1 == RIGHT_ARROW)
+            && state.buttonFocused >= 0 && (buttons[state.buttonFocused].flags & B_PS5_ADJUST)) {
+            ps5AdjustStep = (theEvent.param1 == LEFT_ARROW ? -1 : 1);
+            button = state.buttonFocused;
+            restoreDisplayBuffer(&rbuf);
+            break;
+        }
+#endif
+
         // Process the input.
         button = processButtonInput(&state, &canceled, &theEvent);
 
@@ -447,6 +474,11 @@ short buttonInputLoop(brogueButton *buttons,
 
     } while (button == -1 && !canceled);
 
+#ifdef BROGUE_PS5
+    if (tracked) {
+        ps5MenuDepth--;
+    }
+#endif
     padContext = oldPadContext;
 #ifdef BROGUE_PS5
     padButtonLoopGeneration++;

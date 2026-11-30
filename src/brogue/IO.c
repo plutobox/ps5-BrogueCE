@@ -162,6 +162,26 @@ static void processSnapMap(short **map) {
     freeGrid(costMap);
 }
 
+#ifdef BROGUE_PS5
+short ps5MessageColumns = DCOLS, ps5SidebarRows = ROWS;
+short ps5FullViewDepth = 0, ps5MenuDepth = 0;
+windowpos ps5MenuOrigin[PS5_MENU_STACK], ps5MenuSize[PS5_MENU_STACK];
+
+// The text size's share of the screen: with larger text the sidebar (STAT_BAR_WIDTH + 1 columns)
+// keeps its place, so fewer message columns and sidebar rows fit (the same sums as tiles.c's layout).
+void ps5ApplyTextZoom(void) {
+    const int zoom = ps5TextZoom();
+
+    ps5MessageColumns = min(DCOLS, COLS * 100 / zoom - (STAT_BAR_WIDTH + 1));
+    ps5SidebarRows = min(ROWS, ROWS * 100 / zoom);
+    if (rogue.gameInProgress) {
+        displayRecentMessages();
+        refreshSideBar(-1, -1, false);
+        updateFlavorText();
+    }
+}
+#endif
+
 // Displays a menu of buttons for various commands.
 // Buttons will be disabled if not permitted based on the playback state.
 // Returns the keystroke to effect the button's command, or -1 if canceled.
@@ -176,6 +196,9 @@ static short actionMenu(short x, boolean playingBack) {
     brogueButton buttons[ROWS] = {{{0}}};
     char yellowColorEscape[5] = "", whiteColorEscape[5] = "", darkGrayColorEscape[5] = "";
     short i, j, longestName = 0, buttonChosen;
+#ifdef BROGUE_PS5
+    short textSizeButton = -1;
+#endif
 
     encodeMessageColor(yellowColorEscape, 0, &itemMessageColor);
     encodeMessageColor(whiteColorEscape, 0, &white);
@@ -321,6 +344,20 @@ static short actionMenu(short x, boolean playingBack) {
             takeActionOurselves[buttonCount] = true;
             buttonCount++;
         }
+#ifdef BROGUE_PS5
+        // Left and right make the text a step (4%) smaller or larger; Cross puts it back to 0.
+        // The menu stays open, on this button.
+        textSizeButton = buttonCount;
+        const int textLevel = (ps5TextZoom() - 100) / 4;
+        if (textLevel == 0) {
+            strcpy(buttons[buttonCount].text, "  Text size   <  0 >  ");
+        } else {
+            sprintf(buttons[buttonCount].text, "  Text size   < %+i >  ", textLevel);
+        }
+        buttons[buttonCount].flags |= B_PS5_ADJUST;
+        takeActionOurselves[buttonCount] = true;
+        buttonCount++;
+#endif
 
         sprintf(buttons[buttonCount].text, "    %s---", darkGrayColorEscape);
         buttons[buttonCount].flags &= ~B_ENABLED;
@@ -434,6 +471,11 @@ static short actionMenu(short x, boolean playingBack) {
         restoreDisplayBuffer(&rbuf);
         if (buttonChosen == -1) {
             return -1;
+#ifdef BROGUE_PS5
+        } else if (buttonChosen == textSizeButton) {
+            ps5SetTextZoom(ps5AdjustStep ? ps5TextZoom() + 4 * ps5AdjustStep : 100);
+            ps5NextMenuFocus = textSizeButton;
+#endif
         } else if (takeActionOurselves[buttonChosen]) {
 
             theEvent.eventType = KEYSTROKE;
@@ -3147,7 +3189,7 @@ static short foldMessages(char buffer[COLS*20], short offset, unsigned long *tur
         if (length == 0) {
             length = snprintf(buffer, COLS*20, "%s", counted);
             lineLength = messageLength;
-        } else if (lineLength + 3 + messageLength <= DCOLS) {  // + 3 for semi-colon, space and final period
+        } else if (lineLength + 3 + messageLength <= MESSAGE_COLUMNS) {  // + 3 for semi-colon, space and final period
             length += snprintf(&buffer[length], COLS*20 - length, "; %s", counted);
             lineLength += 2 + messageLength;
         } else {
@@ -3247,7 +3289,7 @@ void formatRecentMessages(char buffer[][COLS*2], size_t height, short *linesForm
         }
 
         capitalizeAndPunctuateSentences(folded, COLS*20);
-        lines = wrapText(wrapped, folded, DCOLS);
+        lines = wrapText(wrapped, folded, MESSAGE_COLUMNS);
         splitLines(lines, wrapped, buffer, bufferCursor);
 
         if (latestMessageLines && turn == rogue.playerTurnNumber) {
@@ -3424,11 +3466,21 @@ void displayMessageArchive() {
     short length, offset, height;
     char messageBuffer[MESSAGE_ARCHIVE_LINES][COLS*2];
 
+#ifdef BROGUE_PS5
+    const short messageColumns = ps5MessageColumns;
+    ps5MessageColumns = DCOLS; // the archive is a whole-grid screen
+#endif
     formatRecentMessages(messageBuffer, MESSAGE_ARCHIVE_LINES, &length, 0);
+#ifdef BROGUE_PS5
+    ps5MessageColumns = messageColumns;
+#endif
 
     if (length <= MESSAGE_LINES) {
         return;
     }
+#ifdef BROGUE_PS5
+    ps5FullViewDepth++;
+#endif
 
     height = min(length, MESSAGE_ARCHIVE_VIEW_LINES);
     offset = height;
@@ -3437,6 +3489,9 @@ void displayMessageArchive() {
     animateMessageArchive(true, messageBuffer, length, offset, height);
     offset = scrollMessageArchive(messageBuffer, length, offset, height);
     animateMessageArchive(false, messageBuffer, length, offset, height);
+#ifdef BROGUE_PS5
+    ps5FullViewDepth--;
+#endif
 
     updateFlavorText();
     confirmMessages();
@@ -3486,6 +3541,9 @@ void messageWithColor(const char *msg, const color *theColor, unsigned long flag
 
 void flavorMessage(const char *msg) {
     short i;
+#ifdef BROGUE_PS5
+    short j;
+#endif
     char text[COLS*20];
 
     for (i=0; i < COLS*2 && msg[i] != '\0'; i++) {
@@ -3496,6 +3554,17 @@ void flavorMessage(const char *msg) {
     for(i=0; text[i] == COLOR_ESCAPE; i+=4);
     upperCase(&(text[i]));
 
+#ifdef BROGUE_PS5
+    // Larger text: cut the line where the screen ends.
+    for (i = 0, j = 0; text[i]; i++) {
+        if (text[i] == COLOR_ESCAPE) {
+            i += 3;
+        } else if (++j > MESSAGE_COLUMNS) {
+            text[i] = '\0';
+            break;
+        }
+    }
+#endif
     printString(text, mapToWindowX(0), ROWS - 2, &flavorTextColor, &black, 0);
     for (i = strLenWithoutEscapes(text); i < DCOLS; i++) {
         plotCharWithColor(' ', (windowpos) { mapToWindowX(i), ROWS - 2 }, &black, &black);
@@ -3581,11 +3650,21 @@ void message(const char *msg, unsigned long flags) {
 }
 
 // Only used for the "you die..." message, to enable posthumous inventory viewing.
+#ifdef BROGUE_PS5
+// With larger text, the line under the messages is the map's, which may be scrolled out of sight:
+// the sign then goes on the bottom line, under the flavor text, which is always on the screen.
+#define MORE_SIGN_X (mapToWindowX(MESSAGE_COLUMNS) - 8)
+#define MORE_SIGN_LOW_Y (MESSAGE_COLUMNS < DCOLS ? ROWS - 1 : MESSAGE_LINES)
+#else
+#define MORE_SIGN_X (COLS - 8)
+#define MORE_SIGN_LOW_Y MESSAGE_LINES
+#endif
+
 void displayMoreSignWithoutWaitingForAcknowledgment() {
-    if (strLenWithoutEscapes(displayedMessage[0]) < DCOLS - 8 || messagesUnconfirmed > 0) {
-        printString("--MORE--", COLS - 8, MESSAGE_LINES-1, &black, &white, 0);
+    if (strLenWithoutEscapes(displayedMessage[0]) < MESSAGE_COLUMNS - 8 || messagesUnconfirmed > 0) {
+        printString("--MORE--", MORE_SIGN_X, MESSAGE_LINES-1, &black, &white, 0);
     } else {
-        printString("--MORE--", COLS - 8, MESSAGE_LINES, &black, &white, 0);
+        printString("--MORE--", MORE_SIGN_X, MORE_SIGN_LOW_Y, &black, &white, 0);
     }
 }
 
@@ -3596,12 +3675,16 @@ void displayMoreSign() {
         return;
     }
 
-    if (strLenWithoutEscapes(displayedMessage[0]) < DCOLS - 8 || messagesUnconfirmed > 0) {
-        printString("--MORE--", COLS - 8, MESSAGE_LINES-1, &black, &white, 0);
+    if (strLenWithoutEscapes(displayedMessage[0]) < MESSAGE_COLUMNS - 8 || messagesUnconfirmed > 0) {
+        printString("--MORE--", MORE_SIGN_X, MESSAGE_LINES-1, &black, &white, 0);
         waitForAcknowledgment();
-        printString("        ", COLS - 8, MESSAGE_LINES-1, &black, &black, 0);
+        printString("        ", MORE_SIGN_X, MESSAGE_LINES-1, &black, &black, 0);
+    } else if (MORE_SIGN_LOW_Y != MESSAGE_LINES) {
+        printString("--MORE--", MORE_SIGN_X, MORE_SIGN_LOW_Y, &black, &white, 0);
+        waitForAcknowledgment();
+        printString("        ", MORE_SIGN_X, MORE_SIGN_LOW_Y, &black, &black, 0);
     } else {
-        printString("--MORE--", COLS - 8, MESSAGE_LINES, &black, &white, 0);
+        printString("--MORE--", MORE_SIGN_X, MESSAGE_LINES, &black, &white, 0);
         waitForAcknowledgment();
         for (i=1; i<=8; i++) {
             refreshDungeonCell((pos){ DCOLS - i, 0 });
@@ -3878,7 +3961,7 @@ void refreshSideBar(short focusX, short focusY, boolean focusedEntityMustGoFirst
                 entityType[displayEntityCount] = EDT_CREATURE;
                 displayEntityCount++;
             }
-        } while (shortestDistance < 10000 && displayEntityCount * 2 < ROWS); // Because each entity takes at least 2 rows in the sidebar.
+        } while (shortestDistance < 10000 && displayEntityCount * 2 < SIDEBAR_ROWS); // Because each entity takes at least 2 rows in the sidebar.
 
         // Non-focused items.
         do {
@@ -3898,7 +3981,7 @@ void refreshSideBar(short focusX, short focusY, boolean focusedEntityMustGoFirst
                 entityType[displayEntityCount] = EDT_ITEM;
                 displayEntityCount++;
             }
-        } while (shortestDistance < 10000 && displayEntityCount * 2 < ROWS); // Because each entity takes at least 2 rows in the sidebar.
+        } while (shortestDistance < 10000 && displayEntityCount * 2 < SIDEBAR_ROWS); // Because each entity takes at least 2 rows in the sidebar.
 
         // Non-focused terrain.
 
@@ -3909,7 +3992,7 @@ void refreshSideBar(short focusX, short focusY, boolean focusedEntityMustGoFirst
                 // need to be stepped through, but others can be jumped over.
                 short step = (i == px-k || i == px+k) ? 1 : 2*k;
                 for (j = py-k; j <= py+k; j += step) {
-                    if (displayEntityCount >= ROWS - 1) goto no_space_for_more_entities;
+                    if (displayEntityCount >= SIDEBAR_ROWS - 1) goto no_space_for_more_entities;
                     if (coordinatesAreInMap(i, j)
                         && !addedEntity[i][j]
                         && cellHasTMFlag((pos){ i, j }, TM_LIST_IN_SIDEBAR)
@@ -3929,7 +4012,7 @@ void refreshSideBar(short focusX, short focusY, boolean focusedEntityMustGoFirst
 
     // Entities are now listed. Start printing.
 
-    for (i=0; i<displayEntityCount && printY < ROWS - 1; i++) { // Bottom line is reserved for the depth.
+    for (i=0; i<displayEntityCount && printY < SIDEBAR_ROWS - 1; i++) { // Bottom line is reserved for the depth.
         oldPrintY = printY;
         if (entityType[i] == EDT_CREATURE) {
             x = ((creature *) entityList[i])->loc.x;
@@ -3955,7 +4038,7 @@ void refreshSideBar(short focusX, short focusY, boolean focusedEntityMustGoFirst
                                       (focusEntity && (x != focusX || y != focusY)),
                                       (x == focusX && y == focusY));
         }
-        if (focusEntity && (x == focusX && y == focusY) && printY < ROWS) {
+        if (focusEntity && (x == focusX && y == focusY) && printY < SIDEBAR_ROWS) {
             gotFocusedEntityOnScreen = true;
         }
         for (j=oldPrintY; j<printY; j++) {
@@ -3965,11 +4048,17 @@ void refreshSideBar(short focusX, short focusY, boolean focusedEntityMustGoFirst
 
     if (gotFocusedEntityOnScreen) {
         // Wrap things up.
-        for (i=printY; i< ROWS - 1; i++) {
+        for (i=printY; i< SIDEBAR_ROWS - 1; i++) {
             printString("                    ", 0, i, &white, &black, 0);
         }
         sprintf(buf, "  -- Depth: %i --%s   ", rogue.depthLevel, (rogue.depthLevel < 10 ? " " : ""));
-        printString(buf, 0, ROWS - 1, &white, &black, 0);
+        printString(buf, 0, SIDEBAR_ROWS - 1, &white, &black, 0);
+#ifdef BROGUE_PS5
+        // Rows past the text size's last: blank, so no old depth line shows under a menu.
+        for (i = SIDEBAR_ROWS; i < ROWS; i++) {
+            printString("                    ", 0, i, &white, &black, 0);
+        }
+#endif
     } else if (!focusedEntityMustGoFirst) {
         // Failed to get the focusMonst printed on the screen. Try again, this time with the focus first.
         refreshSideBar(focusX, focusY, true);
@@ -4227,8 +4316,14 @@ void printHelpScreen() {
     }
 
     // Display.
+#ifdef BROGUE_PS5
+    ps5FullViewDepth++;
+#endif
     overlayDisplayBuffer(&dbuf);
     waitForAcknowledgment();
+#ifdef BROGUE_PS5
+    ps5FullViewDepth--;
+#endif
     restoreDisplayBuffer(&rbuf);
     updateFlavorText();
     updateMessageDisplay();
@@ -4330,8 +4425,14 @@ void displayFeatsScreen() {
         }
     }
     const SavedDisplayBuffer rbuf = saveDisplayBuffer();
+#ifdef BROGUE_PS5
+    ps5FullViewDepth++;
+#endif
     overlayDisplayBuffer(&dbuf);
     waitForKeystrokeOrMouseClick();
+#ifdef BROGUE_PS5
+    ps5FullViewDepth--;
+#endif
     restoreDisplayBuffer(&rbuf);
 }
 
@@ -4366,10 +4467,16 @@ void printDiscoveriesScreen() {
             dbuf.cells[i][j].opacity = (i < STAT_BAR_WIDTH ? 0 : INTERFACE_OPACITY);
         }
     }
+#ifdef BROGUE_PS5
+    ps5FullViewDepth++;
+#endif
     overlayDisplayBuffer(&dbuf);
 
     waitForKeystrokeOrMouseClick();
 
+#ifdef BROGUE_PS5
+    ps5FullViewDepth--;
+#endif
     restoreDisplayBuffer(&rbuf);
 }
 
@@ -4431,7 +4538,13 @@ void printHighScores(boolean hiliteMostRecent) {
                 ROWS - 1, &scoreColor, &black, 0);
 
     commitDraws();
+#ifdef BROGUE_PS5
+    ps5FullViewDepth++;
+#endif
     waitForAcknowledgment();
+#ifdef BROGUE_PS5
+    ps5FullViewDepth--;
+#endif
 }
 
 void displayGrid(short **map) {
@@ -4509,7 +4622,7 @@ void printProgressBar(short x, short y, const char barLabel[COLS], long amtFille
     short i, labelOffset;
     color currentFillColor, textColor, progressBarColor, darkenedBarColor;
 
-    if (y >= ROWS - 1) { // don't write over the depth number
+    if (y >= SIDEBAR_ROWS - 1) { // don't write over the depth number
         return;
     }
 
@@ -4611,8 +4724,8 @@ short printMonsterInfo(const creature *monst, short y, boolean dim, boolean high
         "   (Caterwauling)   ",
     };
 
-    if (y >= ROWS - 1) {
-        return ROWS - 1;
+    if (y >= SIDEBAR_ROWS - 1) {
+        return SIDEBAR_ROWS - 1;
     }
 
     initialY = y;
@@ -4621,7 +4734,7 @@ short printMonsterInfo(const creature *monst, short y, boolean dim, boolean high
     rogue.RNG = RNG_COSMETIC;
     //assureCosmeticRNG;
 
-    if (y < ROWS - 1) {
+    if (y < SIDEBAR_ROWS - 1) {
         printString("                    ", 0, y, &white, &black, 0); // Start with a blank line
 
         // Unhighlight if it's highlighted as part of the path.
@@ -4667,7 +4780,7 @@ short printMonsterInfo(const creature *monst, short y, boolean dim, boolean high
     }
 
     // mutation, if any
-    if (y < ROWS - 1
+    if (y < SIDEBAR_ROWS - 1
         && monst->mutationIndex >= 0
         && (!player.status[STATUS_HALLUCINATING] || rogue.playbackOmniscience)) {
 
@@ -4719,7 +4832,7 @@ short printMonsterInfo(const creature *monst, short y, boolean dim, boolean high
             printProgressBar(0, y++, "Nutrition (Weak)", player.status[STATUS_NUTRITION], STOMACH_SIZE, &blueBar, dim);
         } else if (player.status[STATUS_NUTRITION] > 0) {
             printProgressBar(0, y++, "Nutrition (Faint)", player.status[STATUS_NUTRITION], STOMACH_SIZE, &blueBar, dim);
-        } else if (y < ROWS - 1) {
+        } else if (y < SIDEBAR_ROWS - 1) {
             printString("      STARVING      ", 0, y++, &badMessageColor, &black, NULL);
         }
     }
@@ -4759,7 +4872,7 @@ short printMonsterInfo(const creature *monst, short y, boolean dim, boolean high
     }
 
     if (monst == &player) {
-        if (y < ROWS - 1) {
+        if (y < SIDEBAR_ROWS - 1) {
             tempColorEscape[0] = '\0';
             grayColorEscape[0] = '\0';
             if (player.status[STATUS_WEAKENED]) {
@@ -4789,13 +4902,13 @@ short printMonsterInfo(const creature *monst, short y, boolean dim, boolean high
             printString("                    ", 0, y, &white, &black, 0);
             printString(buf, (20 - strLenWithoutEscapes(buf)) / 2, y++, (dim ? &darkGray : &gray), &black, 0);
         }
-        if (y < ROWS - 1 && rogue.gold) {
+        if (y < SIDEBAR_ROWS - 1 && rogue.gold) {
             sprintf(buf, "Gold: %li", rogue.gold);
             buf[20] = '\0';
             printString("                    ", 0, y, &white, &black, 0);
             printString(buf, (20 - strLenWithoutEscapes(buf)) / 2, y++, (dim ? &darkGray : &gray), &black, 0);
         }
-        if (y < ROWS - 1) {
+        if (y < SIDEBAR_ROWS - 1) {
             tempColorEscape[0] = '\0';
             grayColorEscape[0] = '\0';
             tempColor = playerInShadowColor;
@@ -4814,12 +4927,12 @@ short printMonsterInfo(const creature *monst, short y, boolean dim, boolean high
             printString("                    ", 0, y, &white, &black, 0);
             printString(buf, 1, y++, (dim ? &darkGray : &gray), &black, 0);
         }
-    } else if (y < ROWS - 1) {
+    } else if (y < SIDEBAR_ROWS - 1) {
         if (monst->wasNegated && monst->newPowerCount == monst->totalPowerCount
             && (!player.status[STATUS_HALLUCINATING] || rogue.playbackOmniscience )) {
             printString("      Negated       ", 0, y++, (dim ? &darkPink : &pink), &black, 0);
         }
-        if (!(monst->info.flags & MONST_INANIMATE) && (y < ROWS - 1)) {
+        if (!(monst->info.flags & MONST_INANIMATE) && (y < SIDEBAR_ROWS - 1)) {
             if (player.status[STATUS_HALLUCINATING] && !rogue.playbackOmniscience) {
                 printString(hallucinationStrings[rand_range(0, 9)], 0, y++, (dim ? &darkGray : &gray), &black, 0);
             } else if (monst->bookkeepingFlags & MB_CAPTIVE) {
@@ -4851,14 +4964,14 @@ short printMonsterInfo(const creature *monst, short y, boolean dim, boolean high
         }
     }
 
-    if (y < ROWS - 1) {
+    if (y < SIDEBAR_ROWS - 1) {
         printString("                    ", 0, y++, (dim ? &darkGray : &gray), &black, 0);
     }
 
     if (highlight) {
         for (i=0; i<20; i++) {
             highlightStrength = smoothHiliteGradient(i, 20-1) / 10;
-            for (j=initialY; j < (y == ROWS - 1 ? y : min(y - 1, ROWS - 1)); j++) {
+            for (j=initialY; j < (y == SIDEBAR_ROWS - 1 ? y : min(y - 1, SIDEBAR_ROWS - 1)); j++) {
                 highlightScreenCell(i, j, &white, highlightStrength);
             }
         }
@@ -4887,8 +5000,8 @@ short printItemInfo(const item *theItem, short y, boolean dim, boolean highlight
     boolean inPath;
     short oldRNG;
 
-    if (y >= ROWS - 1) {
-        return ROWS - 1;
+    if (y >= SIDEBAR_ROWS - 1) {
+        return SIDEBAR_ROWS - 1;
     }
 
     initialY = y;
@@ -4897,7 +5010,7 @@ short printItemInfo(const item *theItem, short y, boolean dim, boolean highlight
     rogue.RNG = RNG_COSMETIC;
     //assureCosmeticRNG;
 
-    if (y < ROWS - 1) {
+    if (y < SIDEBAR_ROWS - 1) {
         // Unhighlight if it's highlighted as part of the path.
         inPath = (pmapAt(theItem->loc)->flags & IS_IN_PATH) ? true : false;
         pmapAt(theItem->loc)->flags &= ~IS_IN_PATH;
@@ -4931,7 +5044,7 @@ short printItemInfo(const item *theItem, short y, boolean dim, boolean highlight
         }
         upperCase(name);
         lineCount = wrapText(NULL, name, 20-3);
-        for (i=initialY + 1; i <= initialY + lineCount + 1 && i < ROWS - 1; i++) {
+        for (i=initialY + 1; i <= initialY + lineCount + 1 && i < SIDEBAR_ROWS - 1; i++) {
             printString("                    ", 0, i, (dim ? &darkGray : &gray), &black, 0);
         }
         y = printStringWithWrapping(name, 3, y, 20-3, (dim ? &gray : &white), &black, NULL); // Advances y.
@@ -4940,7 +5053,7 @@ short printItemInfo(const item *theItem, short y, boolean dim, boolean highlight
     if (highlight) {
         for (i=0; i<20; i++) {
             highlightStrength = smoothHiliteGradient(i, 20-1) / 10;
-            for (j=initialY; j <= y && j < ROWS - 1; j++) {
+            for (j=initialY; j <= y && j < SIDEBAR_ROWS - 1; j++) {
                 highlightScreenCell(i, j, &white, highlightStrength);
             }
         }
@@ -4961,8 +5074,8 @@ short printTerrainInfo(short x, short y, short py, const char *description, bool
     color textColor;
     short oldRNG;
 
-    if (py >= ROWS - 1) {
-        return ROWS - 1;
+    if (py >= SIDEBAR_ROWS - 1) {
+        return SIDEBAR_ROWS - 1;
     }
 
     initialY = py;
@@ -4971,7 +5084,7 @@ short printTerrainInfo(short x, short y, short py, const char *description, bool
     rogue.RNG = RNG_COSMETIC;
     //assureCosmeticRNG;
 
-    if (py < ROWS - 1) {
+    if (py < SIDEBAR_ROWS - 1) {
         // Unhighlight if it's highlighted as part of the path.
         inPath = (pmap[x][y].flags & IS_IN_PATH) ? true : false;
         pmap[x][y].flags &= ~IS_IN_PATH;
@@ -4990,7 +5103,7 @@ short printTerrainInfo(short x, short y, short py, const char *description, bool
         strcpy(name, description);
         upperCase(name);
         lineCount = wrapText(NULL, name, 20-3);
-        for (i=initialY + 1; i <= initialY + lineCount + 1 && i < ROWS - 1; i++) {
+        for (i=initialY + 1; i <= initialY + lineCount + 1 && i < SIDEBAR_ROWS - 1; i++) {
             printString("                    ", 0, i, (dim ? &darkGray : &gray), &black, 0);
         }
         textColor = flavorTextColor;
@@ -5003,7 +5116,7 @@ short printTerrainInfo(short x, short y, short py, const char *description, bool
     if (highlight) {
         for (i=0; i<20; i++) {
             highlightStrength = smoothHiliteGradient(i, 20-1) / 10;
-            for (j=initialY; j <= py && j < ROWS - 1; j++) {
+            for (j=initialY; j <= py && j < SIDEBAR_ROWS - 1; j++) {
                 highlightScreenCell(i, j, &white, highlightStrength);
             }
         }

@@ -1,8 +1,12 @@
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 #include <SDL_image.h>
 #include "platform.h"
 #include "tiles.h"
+#ifdef BROGUE_PS5
+#include "GlobalsBase.h" // player
+#endif
 
 #define PI  3.14159265358979323846
 
@@ -604,6 +608,159 @@ void updateTile(int row, int column, short charIndex,
 }
 
 
+#ifdef BROGUE_PS5
+/*
+PS5: larger text (ps5TextZoom, the Options menu).
+
+The grid stays 100x34, drawn larger or smaller (80% to 120%). Three views:
+ - VIEW_FULL: the whole grid fills the screen (100%, the title and the whole-grid screens).
+ - VIEW_PLAY: playing. The sidebar keeps the left edge (top to bottom, the rows that fit:
+   ps5SidebarRows), the message lines the top and the flavor line the bottom, each as wide as fits
+   (ps5MessageColumns); the map fills the rest: scrolled to keep the player (or the cursor) in sight
+   when it is larger than its room, centred in it when smaller.
+ - VIEW_MENU: a menu is up. The whole grid at the text size: larger, scrolled to show the menus (made
+   only as large as lets them fit); smaller, from the top left corner.
+*/
+enum { VIEW_FULL, VIEW_PLAY, VIEW_MENU };
+
+typedef struct {
+    int mode, zoom;         // zoom: percent
+    int width, height;      // the output (pixels)
+    int gridWidth, gridHeight; // the whole grid at this zoom (pixels)
+    int originX, originY;   // VIEW_MENU: the first grid cell shown; VIEW_PLAY: the first map cell shown
+    int offsetX, offsetY;   // VIEW_PLAY: where the map starts in its room (pixels)
+    int sideRight, mapTop, mapBottom; // VIEW_PLAY: where the regions meet (pixels)
+} PS5View;
+
+static PS5View view;            // as drawn
+static int cameraX, cameraY;    // VIEW_PLAY: the first map cell shown
+
+static int edgeX(const PS5View *v, int i) { return i * v->gridWidth / COLS; }
+static int edgeY(const PS5View *v, int i) { return i * v->gridHeight / ROWS; }
+
+static int clampInt(int value, int low, int high) {
+    return value < low ? low : (value > high ? high : value);
+}
+
+// Scrolls `*camera` (first cell shown of `shown`, out of `total`) so `focus` is a quarter of the view
+// from its edges, or as near as the map allows.
+static void follow(int *camera, int focus, int shown, int total) {
+    const int margin = shown / 4;
+
+    if (shown >= total) {
+        *camera = 0;
+        return;
+    }
+    if (focus < *camera + margin) *camera = focus - margin;
+    if (focus > *camera + shown - 1 - margin) *camera = focus - (shown - 1 - margin);
+    *camera = clampInt(*camera, 0, total - shown);
+}
+
+static PS5View chooseView(int width, int height) {
+    PS5View v;
+    const int zoom = ps5TextZoom();
+
+    memset(&v, 0, sizeof v);
+    v.mode = VIEW_FULL;
+    v.zoom = 100;
+    v.width = width;
+    v.height = height;
+
+    if (zoom != 100 && rogue.gameInProgress && ps5FullViewDepth == 0) {
+        if (ps5MenuDepth > 0) {
+            // the menus' bounds
+            int left = COLS, top = ROWS, right = 0, bottom = 0;
+            for (int i = 0; i < ps5MenuDepth; i++) {
+                left = min(left, ps5MenuOrigin[i].window_x);
+                top = min(top, ps5MenuOrigin[i].window_y);
+                right = max(right, ps5MenuOrigin[i].window_x + ps5MenuSize[i].window_x);
+                bottom = max(bottom, ps5MenuOrigin[i].window_y + ps5MenuSize[i].window_y);
+            }
+            left = clampInt(left, 0, COLS - 1);
+            top = clampInt(top, 0, ROWS - 1);
+            right = clampInt(right, left + 1, COLS);
+            bottom = clampInt(bottom, top + 1, ROWS);
+            const int fit = min(zoom, min(100 * COLS / (right - left), 100 * ROWS / (bottom - top)));
+            if (fit != 100) {
+                const int shownX = min(COLS, COLS * 100 / fit), shownY = min(ROWS, ROWS * 100 / fit);
+                v.mode = VIEW_MENU;
+                v.zoom = fit;
+                // scrolled no further than shows the menus: as much of the left (sidebar) and top (messages)
+                v.originX = clampInt(right - shownX, 0, COLS - shownX);
+                v.originY = clampInt(bottom - shownY, 0, ROWS - shownY);
+                // smaller: from the top left corner, where the sidebar is while playing
+            }
+        } else {
+            v.mode = VIEW_PLAY;
+            v.zoom = zoom;
+        }
+    }
+    v.gridWidth = width * v.zoom / 100;
+    v.gridHeight = height * v.zoom / 100;
+
+    if (v.mode == VIEW_PLAY) {
+        v.sideRight = edgeX(&v, STAT_BAR_WIDTH + 1);
+        v.mapTop = edgeY(&v, MESSAGE_LINES);
+        v.mapBottom = height - edgeY(&v, ROWS - MESSAGE_LINES - DROWS); // the flavor and bottom lines
+        const int shownX = (width - v.sideRight) * COLS / v.gridWidth;
+        const int shownY = (v.mapBottom - v.mapTop) * ROWS / v.gridHeight;
+        pos focus = player.loc;
+        if ((padContext == PAD_CONTEXT_CURSOR || padContext == PAD_CONTEXT_AIM) && isPosInMap(rogue.cursorLoc)) {
+            focus = rogue.cursorLoc;
+        }
+        follow(&cameraX, focus.x, shownX, DCOLS);
+        follow(&cameraY, focus.y, shownY, DROWS);
+        v.originX = cameraX;
+        v.originY = cameraY;
+        // a map smaller than its room sits in the middle of it
+        v.offsetX = max(0, (width - v.sideRight - edgeX(&v, DCOLS)) / 2);
+        v.offsetY = max(0, (v.mapBottom - v.mapTop - edgeY(&v, DROWS)) / 2);
+    }
+    return v;
+}
+
+// Where cell (x, y) goes on the screen, and the region it must stay inside. False if it is not shown.
+static boolean cellRect(const PS5View *v, int x, int y, SDL_Rect *cell, SDL_Rect *region) {
+    int column = x, row = y, left = 0, top = 0;
+
+    *region = (SDL_Rect) { 0, 0, v->width, v->height };
+    if (v->mode == VIEW_MENU) {
+        column = x - v->originX;
+        row = y - v->originY;
+        left = v->offsetX;
+        top = v->offsetY;
+    } else if (v->mode == VIEW_PLAY) {
+        const int right = v->width - v->sideRight;
+        if (x <= STAT_BAR_WIDTH) {                          // the sidebar
+            *region = (SDL_Rect) { 0, 0, v->sideRight, v->height };
+        } else if (y < MESSAGE_LINES) {                     // the messages, in line with the map
+            column = x - (STAT_BAR_WIDTH + 1);
+            left = v->sideRight + v->offsetX;
+            *region = (SDL_Rect) { v->sideRight, 0, right, v->mapTop };
+        } else if (y >= MESSAGE_LINES + DROWS) {            // the flavor and bottom lines
+            column = x - (STAT_BAR_WIDTH + 1);
+            row = y - (MESSAGE_LINES + DROWS);
+            left = v->sideRight + v->offsetX;
+            top = v->mapBottom;
+            *region = (SDL_Rect) { v->sideRight, v->mapBottom, right, v->height - v->mapBottom };
+        } else {                                            // the map
+            column = x - (STAT_BAR_WIDTH + 1) - v->originX;
+            row = y - MESSAGE_LINES - v->originY;
+            left = v->sideRight + v->offsetX;
+            top = v->mapTop + v->offsetY;
+            *region = (SDL_Rect) { v->sideRight, v->mapTop, right, v->mapBottom - v->mapTop };
+        }
+    }
+    if (column < 0 || row < 0) return false;
+    cell->x = left + edgeX(v, column);
+    cell->y = top + edgeY(v, row);
+    cell->w = edgeX(v, column + 1) - edgeX(v, column);
+    cell->h = edgeY(v, row + 1) - edgeY(v, row);
+    return cell->w > 0 && cell->h > 0
+        && cell->x < region->x + region->w && cell->y < region->y + region->h;
+}
+#endif
+
 /// Draws everything on screen.
 ///
 /// OpenGL drivers don't like alternating between different textures too much, so we
@@ -638,7 +795,23 @@ void updateScreen() {
     if (SDL_GetRendererOutputSize(renderer, &outputWidth, &outputHeight) < 0) sdlfatal(__FILE__, __LINE__);
     if (outputWidth == 0 || outputHeight == 0) return;
 
+#ifdef BROGUE_PS5
+    // A new view (text size, a menu up or gone, the map scrolled): redraw it all.
+    const PS5View next = chooseView(outputWidth, outputHeight);
+    if (memcmp(&next, &view, sizeof view) != 0) {
+        view = next;
+        if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) < 0) sdlfatal(__FILE__, __LINE__);
+        if (SDL_RenderClear(renderer) < 0) sdlfatal(__FILE__, __LINE__);
+        for (int y = 0; y < ROWS; y++) {
+            for (int x = 0; x < COLS; x++) {
+                screenTiles[y][x].needsRefresh = 1;
+            }
+        }
+    }
+    createTextures(renderer, view.gridWidth, view.gridHeight);
+#else
     createTextures(renderer, outputWidth, outputHeight);
+#endif
 
     if (!softwareRendering) {
         // black out the frame (double-buffering invalidated it)
@@ -656,12 +829,20 @@ void updateScreen() {
     for (int step = -1; step < numTextures; step++) {
 
         for (int x = 0; x < COLS; x++) {
+#ifndef BROGUE_PS5
             int tileWidth = ((x+1) * outputWidth / COLS) - (x * outputWidth / COLS);
             if (tileWidth == 0) continue;
+#endif
 
             for (int y = 0; y < ROWS; y++) {
+#ifdef BROGUE_PS5
+                SDL_Rect cell, region, shown;
+                if (!cellRect(&view, x, y, &cell, &region) || !SDL_IntersectRect(&cell, &region, &shown)) continue;
+                int tileWidth = cell.w, tileHeight = cell.h;
+#else
                 int tileHeight = ((y+1) * outputHeight / ROWS) - (y * outputHeight / ROWS);
                 if (tileHeight == 0) continue;
+#endif
 
                 ScreenTile *tile = &screenTiles[y][x];
                 if (softwareRendering && !tile->needsRefresh) {
@@ -673,11 +854,15 @@ void updateScreen() {
                         continue; // SDL_RenderClear already painted everything black
                     }
 
+#ifdef BROGUE_PS5
+                    SDL_Rect dest = shown;
+#else
                     SDL_Rect dest;
                     dest.w = tileWidth;
                     dest.h = tileHeight;
                     dest.x = x * outputWidth / COLS;
                     dest.y = y * outputHeight / ROWS;
+#endif
 
                     // paint the background
                     if (SDL_SetRenderDrawColor(renderer,
@@ -706,11 +891,22 @@ void updateScreen() {
                     src.x = src.w * tileColumn;
                     src.y = src.h * tileRow;
 
+#ifdef BROGUE_PS5
+                    // a cell cut by its region's edge: the same part of the tile
+                    SDL_Rect dest = shown;
+                    if (shown.w != cell.w || shown.h != cell.h) {
+                        src.x += (shown.x - cell.x) * src.w / cell.w;
+                        src.y += (shown.y - cell.y) * src.h / cell.h;
+                        src.w = max(1, shown.w * src.w / cell.w);
+                        src.h = max(1, shown.h * src.h / cell.h);
+                    }
+#else
                     SDL_Rect dest;
                     dest.w = tileWidth;
                     dest.h = tileHeight;
                     dest.x = x * outputWidth / COLS;
                     dest.y = y * outputHeight / ROWS;
+#endif
 
                     // blend the foreground
                     if (SDL_SetTextureColorMod(Textures[step],
@@ -732,6 +928,7 @@ void updateScreen() {
         }
     }
 }
+
 
 
 /*

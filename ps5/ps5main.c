@@ -39,6 +39,8 @@ extern int brogue_main(int argc, char **argv);
  * message to dismiss, a line of text, the death screen). */
 extern int ps5HintContext(void);
 extern unsigned padButtonLoopGeneration;
+/* IO.c: Brogue's message width and sidebar rows for the text size. */
+extern void ps5ApplyTextZoom(void);
 enum {
     CONTEXT_MAP, CONTEXT_CURSOR, CONTEXT_AIM, CONTEXT_BUTTONS,
     CONTEXT_ACKNOWLEDGE, CONTEXT_TEXT, CONTEXT_DEATH, CONTEXT_COUNT
@@ -319,65 +321,71 @@ static int setup_frame_buffer(void)
     return 0;
 }
 
-/* ---- Display settings: resolution and zoom ------------------------------ */
+/* ---- Display and text size ------------------------------------------------ */
 
-/* Chosen on the title screen (Display), kept in STORAGE.  The resolution is
- * the display mode EGL opens with, so a change restarts the title; the zoom
- * is how much of the screen the picture fills, and applies at once. */
-#define DISPLAY_SETTINGS STORAGE "/ps5-display.txt"
-#define ZOOM_MIN 70
-#define ZOOM_MAX 100
-#define ZOOM_STEP 5
-static int display_height = 1080; /* 1080, 1440 or 2160: what is saved */
-static int display_zoom = ZOOM_MAX;
+/* Brogue is drawn at 1440p: crisp at the larger text sizes, and a quarter of
+ * 4K's memory and drawing. */
+#define DISPLAY_WIDTH 2560
+#define DISPLAY_HEIGHT 1440
 
-static int mode_width(int height)
+/* ps5-opengl's app heap (malloc) is 128 MiB unless a title asks for more: a
+ * 1440p frame, its compose copy, Brogue's tiles and the tile sheet it keeps
+ * need more than that. */
+const size_t ps5_opengl_heap_size = 256u * 1024u * 1024u;
+size_t ps5_opengl_heap_live_bytes(void);
+
+/* The text size (the Options menu: Text size): the percentage everything is
+ * drawn at, Brogue's grid (tiles.c lays it out) and the hint bar, wheels and
+ * messages drawn here alike.  Kept in STORAGE. */
+#define TEXT_SETTINGS STORAGE "/ps5-text.txt"
+static int text_zoom = 100;
+
+/* Levels -5 to +5 of 4%: 80% to 120%. */
+#define TEXT_ZOOM_MIN 80
+#define TEXT_ZOOM_MAX 120
+#define TEXT_ZOOM_STEP 4
+
+static int valid_text_zoom(int percent)
 {
-    return height == 2160 ? 3840 : height == 1440 ? 2560 : 1920;
+    return percent >= TEXT_ZOOM_MIN && percent <= TEXT_ZOOM_MAX
+           && (percent - 100) % TEXT_ZOOM_STEP == 0;
 }
 
-static void load_display_settings(void)
+static void load_text_zoom(void)
 {
-    FILE *f = fopen(DISPLAY_SETTINGS, "r");
-    int height = 0, zoom = 0;
+    FILE *f = fopen(TEXT_SETTINGS, "r");
+    int percent = 0;
 
     if (!f)
         return;
-    if (fscanf(f, "height=%d zoom=%d", &height, &zoom) == 2) {
-        if (height == 1080 || height == 1440 || height == 2160)
-            display_height = height;
-        if (zoom >= ZOOM_MIN && zoom <= ZOOM_MAX)
-            display_zoom = zoom;
-    }
+    if (fscanf(f, "text=%d", &percent) == 1 && valid_text_zoom(percent))
+        text_zoom = percent;
     fclose(f);
+    printf("brogue: text size %d%%\n", text_zoom);
 }
 
-static void save_display_settings(void)
+static void save_text_zoom(void)
 {
-    FILE *f = fopen(DISPLAY_SETTINGS ".tmp", "w");
+    FILE *f = fopen(TEXT_SETTINGS ".tmp", "w");
 
     if (!f)
         return;
-    fprintf(f, "height=%d zoom=%d\n", display_height, display_zoom);
+    fprintf(f, "text=%d\n", text_zoom);
     if (fclose(f) == 0)
-        rename(DISPLAY_SETTINGS ".tmp", DISPLAY_SETTINGS);
+        rename(TEXT_SETTINGS ".tmp", TEXT_SETTINGS);
 }
 
-/* The picture fills display_zoom percent of the screen, centred; the rest
- * is cleared to black when it is shown. */
-static void apply_zoom(void)
+/* The frame fills the screen. */
+static void apply_viewport(void)
 {
-    int w = output_w * display_zoom / 100, h = output_h * display_zoom / 100;
-    int x = (output_w - w) / 2, y = (output_h - h) / 2;
-
-    gl_Viewport(x, y, w, h);
+    gl_Viewport(0, 0, output_w, output_h);
     if (output_size_uniform >= 0)
-        gl_Uniform2f(output_size_uniform, (float) w, (float) h);
+        gl_Uniform2f(output_size_uniform, (float) output_w, (float) output_h);
     if (output_origin_uniform >= 0)
-        gl_Uniform2f(output_origin_uniform, (float) x, (float) y);
+        gl_Uniform2f(output_origin_uniform, 0, 0);
 }
 
-/* EGL at the chosen mode, an OpenGL 4.6 core context (3.3 if not), synced
+/* EGL at DISPLAY_WIDTH x DISPLAY_HEIGHT, an OpenGL 4.6 core context (3.3 if not), synced
  * to the display.  0 on success. */
 static int open_display(void)
 {
@@ -394,11 +402,9 @@ static int open_display(void)
     egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (egl_display == EGL_NO_DISPLAY)
         return -1;
-    if (!eglSetDisplayModePS5(egl_display, mode_width(display_height),
-                              display_height)) {
+    if (!eglSetDisplayModePS5(egl_display, DISPLAY_WIDTH, DISPLAY_HEIGHT)) {
         printf("brogue: display mode %dx%d refused (EGL error %#x); 1080p\n",
-               mode_width(display_height), display_height, eglGetError());
-        display_height = 1080;
+               DISPLAY_WIDTH, DISPLAY_HEIGHT, eglGetError());
         eglSetDisplayModePS5(egl_display, 1920, 1080);
     }
     if (!eglInitialize(egl_display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_API))
@@ -434,12 +440,10 @@ static int open_display(void)
     if (!eglQuerySurface(egl_display, egl_surface, EGL_HEIGHT, &count))
         return -1;
     output_h = count;
-    printf("brogue: display %dx%d, zoom %d%%\n", output_w, output_h, display_zoom);
+    printf("brogue: display %dx%d\n", output_w, output_h);
     return 0;
 }
 
-/* The hint bar's height: 56 pixels on a 1080-line screen. */
-#define HINT_BAR_HEIGHT(h) (((h) * 56 + 540) / 1080)
 
 static int setup_presenter(void)
 {
@@ -488,7 +492,7 @@ static int setup_presenter(void)
     if (!screen)
         return -1;
     SDL_FillRect(screen, NULL, SDL_MapRGB(screen->format, 0, 0, 0));
-    hint_top = height - HINT_BAR_HEIGHT(height);
+    hint_top = height; /* layout_ui() makes room for the hint bar */
     game = SDL_CreateRGBSurfaceWithFormatFrom(screen->pixels, width, hint_top,
                                               32, screen->pitch,
                                               SDL_PIXELFORMAT_ABGR8888);
@@ -531,7 +535,7 @@ static int setup_presenter(void)
                screen->w, screen->h);
     else
         printf("brogue: presenting from a texture\n");
-    apply_zoom();
+    apply_viewport();
     return 0;
 }
 
@@ -573,9 +577,9 @@ static void upload_from(SDL_Surface *surface, const SDL_Rect *r)
 #define FIRST_GLYPH 32
 #define LAST_GLYPH 126
 
-/* Everything drawn here is laid out for a 1080-line screen and scaled with
- * the display: 2x at 4K, so it keeps its size on the TV.  S(n) is n pixels
- * at 1080p. */
+/* Everything drawn here is laid out for a 1080-line screen at 100% text and
+ * scaled with the display and the text size (layout_ui).  S(n) is n pixels
+ * at 1080p and 100%. */
 static float ui_scale = 1;
 #define S(n) ((int) ((n) * ui_scale + 0.5f))
 static int cell_w = 15, cell_h = 27; /* a letter of the hint bar */
@@ -587,9 +591,6 @@ static int load_glyphs(void)
     SDL_Surface *image, *sheet;
     int c, x, y;
 
-    ui_scale = screen->h / 1080.0f;
-    cell_w = S(15);
-    cell_h = S(27);
     free(glyph_cover);
     glyph_cover = calloc((size_t) (LAST_GLYPH + 1) * cell_h * cell_w, 1);
     if (!glyph_cover)
@@ -1202,13 +1203,16 @@ static void save_screenshot(int idle)
 
 static void present(void)
 {
+    static int frames;
     Uint64 t0 = SDL_GetPerformanceCounter(), t1;
+
+    if (++frames == 60) /* the title screen is up: what this resolution costs */
+        printf("brogue: heap %zu MiB in use at %dx%d\n",
+               ps5_opengl_heap_live_bytes() >> 20, output_w, output_h);
     double draw = perf_frame_start ? perf_ms(t0 - perf_frame_start) : 0;
 
     if (frame_pixels)
         gl_MemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
-    if (display_zoom < ZOOM_MAX)
-        gl_Clear(GL_COLOR_BUFFER_BIT); /* the border round the picture */
     gl_DrawArrays(GL_TRIANGLES, 0, 3);
     eglSwapBuffers(egl_display, egl_surface);
     t1 = SDL_GetPerformanceCounter();
@@ -2300,57 +2304,49 @@ static void farewell(int status)
     present();
 }
 
-/* ---- The title screen's Display menu (MainMenu.c) ------------------------ */
+/* ---- Text size (the Options menu, IO.c) ---------------------------------- */
 
-int ps5DisplayZoom(void)
+/* The hint bar's height, its letters and the game area above it (Brogue's)
+ * at the text size; the frame is cleared and drawn again. */
+static void layout_ui(void)
 {
-    return display_zoom;
+    static const rgb black = { 0, 0, 0 };
+    SDL_Rect all = { 0, 0, screen->w, screen->h };
+
+    ui_scale = screen->h / 1080.0f * text_zoom / 100.0f;
+    cell_w = S(15);
+    cell_h = S(27);
+    hint_top = screen->h - S(56);
+    game->h = hint_top; /* a view of `screen`'s rows: only its height changes */
+    SDL_SetClipRect(game, NULL);
+    if (load_glyphs() != 0)
+        printf("brogue: no hint font: %s\n", IMG_GetError());
+    canvas = screen;
+    fill_rect(0, 0, screen->w, screen->h, black);
+    upload_from(screen, &all);
+    game_dirty = (SDL_Rect) { 0, 0, 0, 0 };
+    hint_context = -1; /* the bar is drawn again with the next frame */
 }
 
-/* Grow or shrink the picture by `steps` of ZOOM_STEP percent; shown at once. */
-int ps5ChangeDisplayZoom(int steps)
+int ps5TextZoom(void)
 {
-    int zoom = SDL_max(ZOOM_MIN, SDL_min(ZOOM_MAX, display_zoom + steps * ZOOM_STEP));
-
-    if (zoom != display_zoom) {
-        display_zoom = zoom;
-        save_display_settings();
-        apply_zoom();
-        present();
-    }
-    return display_zoom;
+    return text_zoom;
 }
 
-/* The resolution the display runs at (its lines: 1080, 1440 or 2160). */
-int ps5DisplayResolution(void)
+void ps5SetTextZoom(int percent)
 {
-    return output_h;
+    percent = SDL_max(TEXT_ZOOM_MIN, SDL_min(TEXT_ZOOM_MAX, percent));
+    if (!valid_text_zoom(percent) || percent == text_zoom)
+        return;
+    text_zoom = percent;
+    save_text_zoom();
+    layout_ui();
+    ps5ApplyTextZoom(); /* Brogue: its message width and sidebar rows */
+    printf("brogue: text size %d%%\n", text_zoom);
 }
 
 extern void writeSettingsToConfig(void);
 static int brogue_started; /* its settings are loaded: safe to write them back */
-
-/* The display mode is chosen when EGL starts, so a new resolution restarts
- * the title (about 0.6 s on the console).  Returns only if it could not. */
-void ps5SetDisplayResolution(int height)
-{
-    static const char *const no_arguments[] = { NULL };
-    int rc;
-
-    if (height != 1080 && height != 1440 && height != 2160)
-        return;
-    display_height = height;
-    save_display_settings();
-    if (height == output_h)
-        return;
-    if (brogue_started)
-        writeSettingsToConfig();
-    printf("brogue: restarting at %dx%d\n", mode_width(height), height);
-    fflush(NULL);
-    rc = sceSystemServiceLoadExec("/app0/eboot.bin", no_arguments);
-    printf("brogue: restart refused (rc %#x); the new resolution applies at the "
-           "next start\n", rc);
-}
 
 /* Brogue calls SDL_Quit() just before exit() (sdl2-platform.c).  Doing so
  * would close the display that farewell() draws on, and the shell releases
@@ -2402,7 +2398,7 @@ int main(int argc, char **argv)
 
     SDL_SetMainReady();
     mkdir(STORAGE, 0755);
-    load_display_settings();
+    load_text_zoom();
     /* No SDL window has the focus (there is none): let the pad's events through. */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     if (SDL_Init(SDL_INIT_EVENTS | SDL_INIT_JOYSTICK | SDL_INIT_TIMER) != 0
@@ -2410,8 +2406,8 @@ int main(int argc, char **argv)
         printf("brogue: display setup failed: %s\n", SDL_GetError());
         __wrap_exit(1);
     }
-    if (load_glyphs() != 0)
-        printf("brogue: no hint font: %s\n", IMG_GetError());
+    layout_ui();
+    ps5ApplyTextZoom();
     rep_lock = SDL_CreateMutex();
     SDL_SetEventFilter(input_filter, NULL);
     for (i = 0; i < SDL_NumJoysticks(); i++)

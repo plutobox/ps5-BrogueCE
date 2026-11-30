@@ -654,7 +654,13 @@ static void printPlaybackHelpScreen() {
     overlayDisplayBuffer(&dbuf);
 
     rogue.playbackMode = false;
+#ifdef BROGUE_PS5
+    ps5FullViewDepth++;
+#endif
     waitForAcknowledgment();
+#ifdef BROGUE_PS5
+    ps5FullViewDepth--;
+#endif
     rogue.playbackMode = true;
     restoreDisplayBuffer(&rbuf);
 }
