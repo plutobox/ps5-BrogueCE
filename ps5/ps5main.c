@@ -687,9 +687,10 @@ static const struct wheel item_wheel = { "Items", 8, {
     { "Re-throw", 'T' }, { "Drop", 'd' }, { "Swap gear", 'w' },
     { "Remove", 'r' }, { "Equip", 'e' },
 } };
-/* Letting time pass. */
+/* Letting time pass.  A side slice has room for about eleven characters
+ * between the hub and the rim; longer names reach into the hub. */
 static const struct wheel rest_wheel = { "Rest", 4, {
-    { "Rest a turn", 'z' }, { "Search 5 turns", PAD_CONTROL_KEY('s') },
+    { "Rest a turn", 'z' }, { "Search x5", PAD_CONTROL_KEY('s') },
     { "Rest until better", 'Z' }, { "Autopilot", 'A' },
 } };
 
@@ -730,7 +731,8 @@ static const struct binding bindings[] = {
       &item_wheel },
     { B_R2,       C_MAP, 'z', "Rest", "rest a turn; hold: the rest wheel",
       &rest_wheel },
-    { B_L1,       C_MAP, '<', "Stairs", "travel to the stairs up", NULL, "L1 R1" },
+    { B_L1,       C_MAP, '<', "Stairs", "stairs up; hold: lock the stick to diagonals",
+      NULL, "L1 R1" },
     { B_R1,       C_MAP, '>', NULL, "travel to the stairs down" },
     { B_OPTIONS,  C_MAP, PAD_MENU_KEY, "Menu",
       "the game: save, quit, settings, feats" },
@@ -799,6 +801,8 @@ int ps5ControllerHelp(char *lines, int lineSize, int maxLines)
     int n = 0, s;
 
     n = help_line(lines, lineSize, maxLines, n, "Left stick", "move or attack, diagonals too");
+    n = help_line(lines, lineSize, maxLines, n, "L1 + left stick",
+                  "diagonals only: hold L1, then push toward a corner");
     n = help_line(lines, lineSize, maxLines, n, "D-pad", "move or attack");
     for (i = 0; i < SDL_arraysize(bindings); i++) {
         const struct binding *b = &bindings[i];
@@ -1584,7 +1588,13 @@ int ps5TextInput(const char *prompt, const char *initial, char *answer,
 
 /* ---- The controller ------------------------------------------------------- */
 
-#define STICK_DEADZONE 16000
+#define STICK_DEADZONE 16000    /* pushed this far, the stick points */
+#define STICK_RELEASE 13000     /* back under this, it is centred again */
+#define STICK_HYSTERESIS 0.14   /* radians (8 degrees) past a slice's edge */
+/* A new stick direction is sent once the stick has stayed on it this long:
+ * pushed to a diagonal, one axis gets there first, and without the wait a
+ * straight step (or attack) would go out before the diagonal one. */
+#define STICK_SETTLE_MS 50
 #define REPEAT_DELAY_MS 350
 #define REPEAT_RATE_MS 110
 #define MENU_REPEAT_DELAY_MS 200
@@ -1602,7 +1612,12 @@ static int rep_context;
 static unsigned rep_button_loop;
 enum { REPEAT_STICK = -1 };
 static int left_x, left_y, right_x, right_y;
-static SDL_Keycode stick_key;
+static SDL_Keycode stick_key;   /* the stick's key, sent and repeating */
+static int stick_target = -1;   /* the direction it points (0-7), or -1 */
+static int stick_waiting;       /* stick_target is to be sent... */
+static Uint32 stick_send_at;    /* ...at this SDL_GetTicks() */
+static int diagonal_lock;       /* L1 held: diagonal moves only */
+static int diagonal_lock_used;  /* the stick moved with it: not a tap */
 
 /* Printable characters go to Brogue as text, the rest as key presses. */
 static void push_key(SDL_Keycode sym)
@@ -1639,31 +1654,51 @@ static int repeats(SDL_Keycode k)
     }
 }
 
-/* The left stick: the arrows and, where Brogue takes letters for them, the
- * diagonals.  Menus have the letters as hotkeys, so there it is the arrows
- * only, along the longer way. */
-static SDL_Keycode stick_direction(int x, int y)
+/* Where the stick moves the hero or a cursor, and so takes diagonals. */
+static int eight_way(int context)
 {
-    int context = ps5HintContext();
-    int dx = (x > STICK_DEADZONE) - (x < -STICK_DEADZONE);
-    int dy = (y > STICK_DEADZONE) - (y < -STICK_DEADZONE);
+    return context == CONTEXT_MAP || context == CONTEXT_CURSOR
+        || context == CONTEXT_AIM;
+}
 
-    if (!dx && !dy)
-        return 0;
-    if (context == CONTEXT_MAP || context == CONTEXT_CURSOR
-        || context == CONTEXT_AIM) {
-        static const SDL_Keycode keys[3][3] = {
-            /* dy=-1       dy=0         dy=1 */
-            { 'y', SDLK_LEFT, 'b' },    /* dx=-1 */
-            { SDLK_UP, 0, SDLK_DOWN },  /* dx=0 */
-            { 'u', SDLK_RIGHT, 'n' },   /* dx=1 */
-        };
+/* Stick directions, clockwise from up as the wheel's slices are. */
+static const SDL_Keycode direction_keys[8] = {
+    SDLK_UP, 'u', SDLK_RIGHT, 'n', SDLK_DOWN, 'b', SDLK_LEFT, 'y',
+};
 
-        return keys[dx + 1][dy + 1];
+/* The direction (0-7) the left stick points, or -1 when it is centred.  It
+ * goes by angle, in eight 45-degree slices where Brogue takes diagonals and
+ * four 90-degree ones in menus (the letters are hotkeys there).  With L1
+ * held (`diagonals`) it is four 90-degree slices around the diagonals: a
+ * straight step cannot happen.  `current` is the direction it is on: it
+ * stays until the stick is a few degrees past its slice's edge, or nearly
+ * back in the middle, so a stick resting on an edge does not flicker. */
+static int stick_direction(int x, int y, int current, int context, int diagonals)
+{
+    double magnitude = sqrt((double) x * x + (double) y * y);
+    double angle, width, offset;
+    int count, step, slice;
+
+    if (magnitude < (current >= 0 ? STICK_RELEASE : STICK_DEADZONE))
+        return -1;
+    if (diagonals && eight_way(context))
+        count = 4, step = 2, offset = M_PI / 4;
+    else if (eight_way(context))
+        count = 8, step = 1, offset = 0;
+    else
+        count = 4, step = 2, offset = 0;
+    width = 2 * M_PI / count;
+    angle = atan2((double) x, (double) -y) - offset; /* 0 up, clockwise */
+    if (current >= 0 && (current - (step == 2 && offset > 0)) % step == 0) {
+        double centre = (current / step) * width;
+        double off = fabs(remainder(angle - centre, 2 * M_PI));
+
+        if (off <= width / 2 + STICK_HYSTERESIS)
+            return current;
     }
-    if (abs(x) >= abs(y))
-        return dx > 0 ? SDLK_RIGHT : SDLK_LEFT;
-    return dy > 0 ? SDLK_DOWN : SDLK_UP;
+    angle = fmod(angle + 4 * M_PI, 2 * M_PI);
+    slice = (int) floor(angle / width + 0.5) % count;
+    return slice * step + (offset > 0);
 }
 
 static void stop_all_repeats(void)
@@ -1680,6 +1715,9 @@ static void cancel_repeat(void)
     stop_all_repeats();
     left_x = left_y = right_x = right_y = 0;
     stick_key = 0;
+    stick_target = -1;
+    stick_waiting = 0;
+    diagonal_lock = 0;
     held = NULL;
     wheel_open = 0;
 }
@@ -1705,6 +1743,52 @@ static void stop_repeat(int source)
     if (rep_source == source)
         rep_key = 0;
     SDL_UnlockMutex(rep_lock);
+}
+
+/* Let go of the stick's key, sent or waiting. */
+static void stick_stop(void)
+{
+    if (stick_key)
+        stop_repeat(REPEAT_STICK);
+    stick_key = 0;
+    stick_target = -1;
+    stick_waiting = 0;
+}
+
+/* The left stick moved, or L1 changed what it means: a new direction
+ * waits STICK_SETTLE_MS (stick_due sends it), centred stops. */
+static void stick_update(void)
+{
+    int direction = stick_direction(left_x, left_y, stick_target,
+                                    ps5HintContext(), diagonal_lock);
+
+    if (direction == stick_target)
+        return;
+    stick_stop();
+    if (direction < 0)
+        return;
+    stick_target = direction;
+    stick_waiting = 1;
+    stick_send_at = SDL_GetTicks() + STICK_SETTLE_MS;
+    if (diagonal_lock)
+        diagonal_lock_used = 1;
+}
+
+/* Sends the stick's direction once it has settled; 1 if it did. */
+static int stick_due(void)
+{
+    SDL_Keycode k;
+
+    if (!stick_waiting || !SDL_TICKS_PASSED(SDL_GetTicks(), stick_send_at))
+        return 0;
+    stick_waiting = 0;
+    k = direction_keys[stick_target];
+    if (stick_target % 2 && !eight_way(ps5HintContext()))
+        return 0; /* a menu came up meanwhile: no letters as hotkeys */
+    stick_key = k;
+    push_key(k);
+    start_repeat(k, REPEAT_STICK);
+    return 1;
 }
 
 /* Re-sends a held key so you can walk by holding; 1 if it did. */
@@ -1803,7 +1887,7 @@ int __wrap_SDL_PollEvent(SDL_Event *e)
         return 1;
     }
     sync_wheel();
-    if (repeat_due())
+    if (stick_due() | repeat_due())
         return __real_SDL_PollEvent(e);
     if (refresh_hints())
         present();
@@ -1822,6 +1906,7 @@ int ps5PumpInput(void)
     note_pad_read();
     SDL_PumpEvents();
     sync_wheel();
+    stick_due();
     repeat_due();
     if (refresh_hints())
         present();
@@ -1862,11 +1947,20 @@ static void button_down(int button)
             return;
         }
     }
+    if (button == B_L1 && eight_way(ps5HintContext())) {
+        /* Held, L1 locks the stick to diagonals; a tap is still the
+         * stairs up, sent when it is let go. */
+        diagonal_lock = 1;
+        diagonal_lock_used = stick_target >= 0;
+        stick_update();
+        return;
+    }
     b = find_binding(button, ps5HintContext());
     if (!b)
         return;
     if (b->wheel) {
         stop_all_repeats();
+        stick_stop();
         held = b;
         held_since = SDL_GetTicks();
         wheel_open = 0;
@@ -1892,6 +1986,15 @@ static void button_up(int button)
         wheel_open = 0;
         return;
     }
+    if (button == B_L1 && diagonal_lock) {
+        const struct binding *b = find_binding(B_L1, ps5HintContext());
+
+        diagonal_lock = 0;
+        if (!diagonal_lock_used && b)
+            push_key(b->key);
+        stick_update();
+        return;
+    }
     stop_repeat(button);
 }
 
@@ -1910,9 +2013,7 @@ static int SDLCALL input_filter(void *unused, SDL_Event *e)
         if (e->jbutton.button < B_COUNT)
             button_up(e->jbutton.button);
         return 0;
-    case SDL_JOYAXISMOTION: {
-        SDL_Keycode k;
-
+    case SDL_JOYAXISMOTION:
         switch (e->jaxis.axis) {
         case AXIS_LX: left_x = e->jaxis.value; break;
         case AXIS_LY: left_y = e->jaxis.value; break;
@@ -1922,26 +2023,13 @@ static int SDLCALL input_filter(void *unused, SDL_Event *e)
         }
         if (held) {
             /* the sticks point into the wheel: the hero stays put */
-            if (stick_key)
-                stop_repeat(REPEAT_STICK);
-            stick_key = 0;
+            stick_stop();
             wheel_update(1);
             return 0;
         }
-        if (e->jaxis.axis != AXIS_LX && e->jaxis.axis != AXIS_LY)
-            return 0;
-        k = stick_direction(left_x, left_y);
-        if (k != stick_key) {
-            if (stick_key)
-                stop_repeat(REPEAT_STICK);
-            stick_key = k;
-            if (k) {
-                push_key(k);
-                start_repeat(k, REPEAT_STICK);
-            }
-        }
+        if (e->jaxis.axis == AXIS_LX || e->jaxis.axis == AXIS_LY)
+            stick_update();
         return 0;
-    }
     case SDL_JOYDEVICEREMOVED:
         /* switched off or out of charge: let go of what it was holding.
          * (Not closed here: the filter can run while SDL is still walking
