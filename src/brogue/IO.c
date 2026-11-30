@@ -164,7 +164,7 @@ static void processSnapMap(short **map) {
 
 #ifdef BROGUE_PS5
 short ps5MessageColumns = DCOLS, ps5SidebarRows = ROWS;
-short ps5FullViewDepth = 0, ps5MenuDepth = 0;
+short ps5FullViewDepth = 0, ps5MenuDepth = 0, ps5PlayDepth = 0;
 windowpos ps5MenuOrigin[PS5_MENU_STACK], ps5MenuSize[PS5_MENU_STACK];
 
 // The text size's share of the screen: with larger text the sidebar (STAT_BAR_WIDTH + 1 columns)
@@ -604,6 +604,9 @@ void mainInputLoop() {
 
     rogueEvent theEvent;
     short **costMap, **playerPathingMap, **cursorSnapMap;
+#ifdef BROGUE_PS5
+    ps5PlayDepth++;
+#endif
     brogueButton buttons[5] = {{{0}}};
     buttonState state;
     short buttonInput;
@@ -888,6 +891,9 @@ void mainInputLoop() {
     freeGrid(costMap);
     freeGrid(playerPathingMap);
     freeGrid(cursorSnapMap);
+#ifdef BROGUE_PS5
+    ps5PlayDepth--;
+#endif
 }
 
 // accuracy depends on how many clock cycles occur per second
@@ -2809,6 +2815,7 @@ boolean getInputTextString(char *inputText,
         }
         plainPrompt[length] = '\0';
         const int limit = max(1, min(maxLength - promptSuffixLen, (int) sizeof typed - 1));
+        commitDraws(); // a dialog just closed (Save this game?) is not left behind the keyboard
         const int status = ps5TextInput(plainPrompt, defaultEntry, typed, limit + 1);
         if (status == 0) {
             return false;
@@ -5158,6 +5165,13 @@ void rectangularShading(short x, short y, short width, short height,
                 if (dbuf->cells[i][j].opacity < 3) {
                     dbuf->cells[i][j].opacity = 0;
                 }
+#ifdef BROGUE_PS5
+                // Another text size moves the box away from the map under it (tiles.c): its fading
+                // shadow, left on the map, would look like a second box.
+                if (ps5TextZoom() != 100 && rogue.gameInProgress && ps5PlayDepth > 0) {
+                    dbuf->cells[i][j].opacity = 0;
+                }
+#endif
             }
         }
     }

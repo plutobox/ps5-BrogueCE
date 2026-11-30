@@ -3080,7 +3080,22 @@ char displayInventory(unsigned short categoryMask,
 
                 if (theEvent.shiftKey || theEvent.controlKey || waitForAcknowledge) {
                     // Display an information window about the item.
+#ifdef BROGUE_PS5
+                    // The inventory stays up beside the item's window: with another text size, both
+                    // are placed together (tiles.c).
+                    const boolean trackInventory = ps5MenuDepth < PS5_MENU_STACK;
+                    if (trackInventory) {
+                        ps5MenuOrigin[ps5MenuDepth] = (windowpos){ COLS - maxLength, mapToWindowY(0) };
+                        ps5MenuSize[ps5MenuDepth] = (windowpos){ maxLength, itemNumber + extraLineCount };
+                        ps5MenuDepth++;
+                    }
+#endif
                     actionKey = printCarriedItemDetails(theItem, max(2, mapToWindowX(DCOLS - maxLength - 42)), mapToWindowY(2), 40, includeButtons);
+#ifdef BROGUE_PS5
+                    if (trackInventory) {
+                        ps5MenuDepth--;
+                    }
+#endif
 
                     restoreDisplayBuffer(&rbuf); // remove the item info window
 

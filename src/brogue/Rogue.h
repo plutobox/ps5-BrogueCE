@@ -3094,6 +3094,9 @@ extern "C" {
     // While above zero, a screen that needs the whole grid is up (the title screen, help, feats,
     // discoveries, high scores, the message archive, the death screen): it is drawn at 100%.
     extern short ps5FullViewDepth;
+    // Above zero while the game is being played (mainInputLoop): only then does the text size lay the
+    // screen out (a saved game leaves gameInProgress set on the title screen).
+    extern short ps5PlayDepth;
     // The menus on screen (buttonInputLoop), innermost last: the view pans to keep them in sight.
     // A B_PS5_ADJUST button returned by buttonInputLoop: -1 or 1 for left or right, 0 for Cross.
     extern short ps5AdjustStep;

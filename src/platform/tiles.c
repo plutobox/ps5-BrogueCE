@@ -686,7 +686,7 @@ static PS5View chooseView(int width, int height) {
     v.width = width;
     v.height = height;
 
-    if (zoom != 100 && rogue.gameInProgress && ps5FullViewDepth == 0) {
+    if (zoom != 100 && rogue.gameInProgress && ps5PlayDepth > 0 && ps5FullViewDepth == 0) {
         v.mode = VIEW_PLAY;
         v.zoom = zoom;
         if (ps5MenuDepth > 0) {
