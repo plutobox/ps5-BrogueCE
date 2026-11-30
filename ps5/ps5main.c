@@ -338,7 +338,7 @@ size_t ps5_opengl_heap_live_bytes(void);
  * drawn at, Brogue's grid (tiles.c lays it out) and the hint bar, wheels and
  * messages drawn here alike.  Kept in STORAGE. */
 #define TEXT_SETTINGS STORAGE "/ps5-text.txt"
-static int text_zoom = 100;
+static int text_zoom = 116; // Default to +4 until the player saves a preference.
 
 /* Levels -5 to +5 of 4%: 80% to 120%. */
 #define TEXT_ZOOM_MIN 80

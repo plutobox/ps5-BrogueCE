@@ -165,6 +165,7 @@ static void processSnapMap(short **map) {
 #ifdef BROGUE_PS5
 short ps5MessageColumns = DCOLS, ps5SidebarRows = ROWS;
 short ps5FullViewDepth = 0, ps5MenuDepth = 0, ps5PlayDepth = 0;
+const SavedDisplayBuffer *ps5OverlayBackground;
 windowpos ps5MenuOrigin[PS5_MENU_STACK], ps5MenuSize[PS5_MENU_STACK];
 
 // The text size's share of the screen: with larger text the sidebar (STAT_BAR_WIDTH + 1 columns)
@@ -665,6 +666,10 @@ void mainInputLoop() {
 
         do {
             textDisplayed = false;
+#ifdef BROGUE_PS5
+            const short oldMenuDepth = ps5MenuDepth;
+            const SavedDisplayBuffer *oldOverlayBackground = ps5OverlayBackground;
+#endif
 
             // Draw the cursor and path
             if (isPosInMap(oldTargetLoc)) {
@@ -729,6 +734,9 @@ void mainInputLoop() {
                     focusedOnMonster = true;
                     if (monst != &player && (!player.status[STATUS_HALLUCINATING] || rogue.playbackOmniscience || player.status[STATUS_TELEPATHIC])) {
                         rbuf = saveDisplayBuffer();
+#ifdef BROGUE_PS5
+                        ps5OverlayBackground = &rbuf;
+#endif
                         printMonsterDetails(monst);
                         textDisplayed = true;
                     }
@@ -740,6 +748,9 @@ void mainInputLoop() {
                     focusedOnItem = true;
                     if (!player.status[STATUS_HALLUCINATING] || rogue.playbackOmniscience) {
                         rbuf = saveDisplayBuffer();
+#ifdef BROGUE_PS5
+                        ps5OverlayBackground = &rbuf;
+#endif
                         printFloorItemDetails(theItem);
                         textDisplayed = true;
                     }
@@ -802,6 +813,11 @@ void mainInputLoop() {
                 refreshSideBar(-1, -1, false);
                 rogue.playbackMode = false;
             }
+
+#ifdef BROGUE_PS5
+            ps5MenuDepth = oldMenuDepth;
+            ps5OverlayBackground = oldOverlayBackground;
+#endif
 
             if (tabKey && !playingBack) { // The tab key cycles the cursor through monsters, items and terrain features.
                 pos newLoc;
@@ -5255,6 +5271,14 @@ short printTextBox(char *textBuf, short x, short y, short width,
         padLines = 0;
     }
 
+#ifdef BROGUE_PS5
+    if (buttonCount == 0 && ps5OverlayBackground && ps5MenuDepth < PS5_MENU_STACK) {
+        x2 = clamp(x2, 0, COLS - width);
+        ps5MenuOrigin[ps5MenuDepth] = (windowpos){ x2, y2 };
+        ps5MenuSize[ps5MenuDepth] = (windowpos){ width, lineCount };
+        ps5MenuDepth++;
+    }
+#endif
     screenDisplayBuffer dbuf;
     clearDisplayBuffer(&dbuf);
     printStringWithWrapping(textBuf, x2, y2, width, foreColor, backColor, &dbuf);
@@ -5262,7 +5286,7 @@ short printTextBox(char *textBuf, short x, short y, short width,
     overlayDisplayBuffer(&dbuf);
 
     if (buttonCount > 0) {
-        return buttonInputLoop(buttons, buttonCount, x2, y2, width, by - y2 + 1 + padLines, NULL);
+        return buttonInputLoop(buttons, buttonCount, x2, y2, width, max(lineCount + padLines, by - y2 + 1), NULL);
     } else {
         return -1;
     }

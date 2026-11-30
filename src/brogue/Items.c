@@ -3042,6 +3042,10 @@ char displayInventory(unsigned short categoryMask,
         restoreDisplayBuffer(&rbuf);   // Remove the inventory display while the buttons are active,
                                             // since they look the same and we don't want their opacities to stack.
 
+#ifdef BROGUE_PS5
+        const SavedDisplayBuffer *oldInventoryBackground = ps5OverlayBackground;
+        ps5OverlayBackground = &rbuf;
+#endif
         highlightItemLine = buttonInputLoop(buttons,
                                             itemCount + extraLineCount + 2, // the 2 is for up/down hotkeys
                                             COLS - maxLength,
@@ -3049,6 +3053,9 @@ char displayInventory(unsigned short categoryMask,
                                             maxLength,
                                             itemNumber + extraLineCount,
                                             &theEvent);
+#ifdef BROGUE_PS5
+        ps5OverlayBackground = oldInventoryBackground;
+#endif
         if (highlightItemLine == itemNumber + extraLineCount + 0) {
             // Up key
             highlightItemLine = itemNumber - 1;
@@ -3081,17 +3088,19 @@ char displayInventory(unsigned short categoryMask,
                 if (theEvent.shiftKey || theEvent.controlKey || waitForAcknowledge) {
                     // Display an information window about the item.
 #ifdef BROGUE_PS5
-                    // The inventory stays up beside the item's window: with another text size, both
-                    // are placed together (tiles.c).
+                    // The inventory stays up beside the item's window: with another text size, track both panels
+                    // so the renderer can place each independently (tiles.c).
                     const boolean trackInventory = ps5MenuDepth < PS5_MENU_STACK;
                     if (trackInventory) {
                         ps5MenuOrigin[ps5MenuDepth] = (windowpos){ COLS - maxLength, mapToWindowY(0) };
                         ps5MenuSize[ps5MenuDepth] = (windowpos){ maxLength, itemNumber + extraLineCount };
                         ps5MenuDepth++;
                     }
+                    ps5OverlayBackground = &rbuf;
 #endif
                     actionKey = printCarriedItemDetails(theItem, max(2, mapToWindowX(DCOLS - maxLength - 42)), mapToWindowY(2), 40, includeButtons);
 #ifdef BROGUE_PS5
+                    ps5OverlayBackground = oldInventoryBackground;
                     if (trackInventory) {
                         ps5MenuDepth--;
                     }

@@ -3104,6 +3104,7 @@ extern "C" {
     extern short ps5NextMenuFocus;
     #define PS5_MENU_STACK 8
     extern short ps5MenuDepth;
+    extern const SavedDisplayBuffer *ps5OverlayBackground;
     extern windowpos ps5MenuOrigin[PS5_MENU_STACK], ps5MenuSize[PS5_MENU_STACK];
 #endif
     boolean getInputTextString(char *inputText,
