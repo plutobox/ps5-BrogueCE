@@ -268,7 +268,11 @@ static void initializeMainMenuButton(brogueButton *button, char *textWithHotkey,
     button->command = command;
 }
 
+#ifdef BROGUE_PS5
+#define MAIN_MENU_BUTTON_COUNT 5 // with Display
+#else
 #define MAIN_MENU_BUTTON_COUNT 4
+#endif
 
 /// @brief Initializes the main menu buttons
 /// @param buttons An array of buttons to initialize
@@ -277,7 +281,12 @@ static void initializeMainMenuButtons(brogueButton *buttons) {
     initializeMainMenuButton(&(buttons[0]), "     %sN%sew Game     ", 'n', 'N', NG_NEW_GAME);
     initializeMainMenuButton(&(buttons[1]), " *     %sP%slay       ", 'p', 'P', NG_FLYOUT_PLAY);
     initializeMainMenuButton(&(buttons[2]), " *     %sV%siew       ", 'v', 'V', NG_FLYOUT_VIEW);
+#ifdef BROGUE_PS5
+    initializeMainMenuButton(&(buttons[3]), " *    %sD%sisplay     ", 'd', 'D', NG_FLYOUT_OPTIONS);
+    initializeMainMenuButton(&(buttons[4]), "       %sQ%suit       ", 'q', 'Q', NG_QUIT);
+#else
     initializeMainMenuButton(&(buttons[3]), "       %sQ%suit       ", 'q', 'Q', NG_QUIT);
+#endif
 
     // Add a left-facing triangle to all the buttons except quit
     for (int i=0; i<MAIN_MENU_BUTTON_COUNT-1; i++) {
@@ -384,6 +393,22 @@ static void initializeFlyoutMenu(buttonState *menu, screenDisplayBuffer *shadowB
         initializeMainMenuButton(&(buttons[1]), "    %sH%sigh Scores    ", 'h', 'H', NG_HIGH_SCORES);
         initializeMainMenuButton(&(buttons[2]), "    %sG%same Stats     ", 'g', 'G', NG_GAME_STATS);
 
+#ifdef BROGUE_PS5
+    } else if (rogue.nextGame == NG_FLYOUT_OPTIONS) {
+        // The zoom in the labels; '%%' survives initializeMainMenuButton's own formatting.
+        static char zoomIn[BUTTON_TEXT_SIZE], zoomOut[BUTTON_TEXT_SIZE], resolution[BUTTON_TEXT_SIZE];
+        int lines = ps5DisplayResolution();
+
+        snprintf(zoomIn, sizeof zoomIn, "  Zoom %%sI%%sn    %3d%%%%  ", ps5DisplayZoom());
+        snprintf(zoomOut, sizeof zoomOut, "  Zoom %%sO%%sut   %3d%%%%  ", ps5DisplayZoom());
+        snprintf(resolution, sizeof resolution, "  %%sR%%sesolution  %-5s ",
+                 lines >= 2160 ? "4K" : lines >= 1440 ? "1440p" : "1080p");
+        buttonCount = 3;
+        initializeMainMenuButton(&(buttons[0]), zoomIn, 'i', 'I', NG_PS5_ZOOM_IN);
+        initializeMainMenuButton(&(buttons[1]), zoomOut, 'o', 'O', NG_PS5_ZOOM_OUT);
+        initializeMainMenuButton(&(buttons[2]), resolution, 'r', 'R', NG_PS5_RESOLUTION);
+#endif
+
     } else {
         return;
     }
@@ -472,6 +497,44 @@ static void chooseGameMode() {
     rogue.nextGame = NG_NOTHING;
 }
 
+#ifdef BROGUE_PS5
+/// @brief Displays a dialog window for the player to choose the display resolution. A new one
+/// restarts the title at it.
+static void chooseDisplayResolution() {
+    static const int lines[3] = {2160, 1440, 1080};
+    char textBuf[TEXT_MAX_LENGTH] = "", tmpBuf[TEXT_MAX_LENGTH] = "", goldColorEscape[5] = "", whiteColorEscape[5] = "";
+    short choice;
+
+    encodeMessageColor(goldColorEscape, 0, &yellow);
+    encodeMessageColor(whiteColorEscape, 0, &white);
+
+    snprintf(textBuf, TEXT_MAX_LENGTH, "%sResolution%s\n", goldColorEscape, whiteColorEscape);
+    append(textBuf, "How sharply Brogue is drawn. Everything keeps its size on the screen; a higher "
+                    "resolution gives crisper letters and tiles. Changing it restarts Brogue.\n\n", TEXT_MAX_LENGTH);
+    snprintf(tmpBuf, TEXT_MAX_LENGTH, "Now: %s%s%s", goldColorEscape,
+             ps5DisplayResolution() >= 2160 ? "4K (3840x2160)" : ps5DisplayResolution() >= 1440 ? "1440p (2560x1440)"
+                                                                                              : "1080p (1920x1080)",
+             whiteColorEscape);
+    append(textBuf, tmpBuf, TEXT_MAX_LENGTH);
+
+    brogueButton buttons[3];
+    initializeMainMenuButton(&(buttons[0]), "    %s4%sK  3840x2160   ", '4', '4', NG_NOTHING);
+    initializeMainMenuButton(&(buttons[1]), "  %s1%s440p  2560x1440  ", '1', '1', NG_NOTHING);
+    initializeMainMenuButton(&(buttons[2]), "  1%s0%s80p  1920x1080  ", '0', '0', NG_NOTHING);
+    const SavedDisplayBuffer rbuf = saveDisplayBuffer();
+    choice = printTextBox(textBuf, 12, 7, 76, &white, &black, buttons, 3);
+    restoreDisplayBuffer(&rbuf);
+    if (choice >= 0 && choice < 3 && lines[choice] != ps5DisplayResolution()) {
+        ps5SetDisplayResolution(lines[choice]); // returns only if the restart was refused
+        brogueButton ok;
+        initializeMainMenuButton(&ok, "      %sO%sK      ", 'o', 'O', NG_NOTHING);
+        printTextBox("Brogue could not restart. The new resolution applies the next time it starts.",
+                     20, 10, 45, &white, &black, &ok, 1);
+        restoreDisplayBuffer(&rbuf);
+    }
+}
+#endif
+
 /// @brief Used on the title screen for showing/hiding the flyout menus
 /// @return True if rogue.nextGame is a flyout command
 static boolean isFlyoutActive() {
@@ -553,6 +616,9 @@ static void titleMenu() {
     short flyoutIndex = -1;
     windowpos bPos;
     boolean padNavigated = false; // the last event only moved the focus between buttons (controller play)
+#ifdef BROGUE_PS5
+    short displayFocus = -1; // the Display flyout's button to focus when it is rebuilt
+#endif
 
     // Outer loop for menu navigation (showing/hiding the flyout menus). Repeat until the user selects
     // a button with a command handled by mainBrogueJunction.
@@ -560,6 +626,13 @@ static void titleMenu() {
         if (isFlyoutActive()) {
             bPos = getNextGameButtonPos(mainButtons);
             initializeFlyoutMenu(&flyoutMenu, &flyoutShadowBuf, flyoutButtons, (windowpos){FLYOUT_X, bPos.window_y});
+#ifdef BROGUE_PS5
+            // Rebuilt with the new zoom in its labels: keep the focus on the button just used.
+            if (rogue.nextGame == NG_FLYOUT_OPTIONS && displayFocus >= 0) {
+                flyoutMenu.buttonFocused = displayFocus;
+            }
+            displayFocus = -1;
+#endif
         }
 
         // Inner input loop until the user selects a button or presses a key. For mouse input, a button
@@ -613,6 +686,17 @@ static void titleMenu() {
                         } else if (rogue.nextGame == NG_GAME_VARIANT) {
                             chooseGameVariant();
                         }
+#ifdef BROGUE_PS5
+                        else if (rogue.nextGame == NG_PS5_ZOOM_IN || rogue.nextGame == NG_PS5_ZOOM_OUT) {
+                            ps5ChangeDisplayZoom(rogue.nextGame == NG_PS5_ZOOM_IN ? 1 : -1);
+                            rogue.nextGame = NG_FLYOUT_OPTIONS; // stay, to zoom again
+                            displayFocus = flyoutIndex;
+                        } else if (rogue.nextGame == NG_PS5_RESOLUTION) {
+                            chooseDisplayResolution();
+                            rogue.nextGame = NG_FLYOUT_OPTIONS;
+                            displayFocus = flyoutIndex;
+                        }
+#endif
                     }
                     // Process the main menu input
                     mainIndex = processButtonInput(&mainMenu, NULL, &theEvent);

@@ -28,7 +28,20 @@ The menu, top to bottom:
 - **New Game**
 - **Play ▸** opens a side menu: *New Seeded Game*, *Load Game*, *Change Variant*, *Change Mode*
 - **View ▸** opens a side menu: *View Recording*, *High Scores*, *Game Stats*
+- **Display ▸** opens a side menu: *Zoom In*, *Zoom Out*, *Resolution*
 - **Quit**
+
+### Display
+
+- **Zoom In / Zoom Out** grow or shrink the whole picture (map, sidebar and
+  hint bar) by 5% at a time, from 70% to 100% of the screen, with black
+  around it. Use it if your TV cuts off the edges. The change shows at once,
+  the menu stays open so you can press again, and Brogue remembers it.
+- **Resolution** chooses how sharply Brogue is drawn: **4K** (3840×2160),
+  **1440p** (2560×1440) or **1080p** (1920×1080). Everything keeps its size
+  on the screen; a higher resolution only makes letters and tiles crisper.
+  Choosing a new one restarts Brogue at once (about a second) on the title
+  screen.
 
 If you need to type something (a seed, or a name for an item), the PS5's
 own on-screen keyboard opens. Its hint bar reads **✕** Done · **○** Cancel.

@@ -164,6 +164,7 @@ wraps+=" --wrap=SDL_SetWindowFullscreen --wrap=SDL_GetWindowFlags"
 wraps+=" --wrap=SDL_SetWindowSize --wrap=SDL_RestoreWindow --wrap=SDL_SetWindowIcon"
 wraps+=" --wrap=SDL_RenderClear --wrap=SDL_RenderFillRect --wrap=SDL_RenderCopy"
 wraps+=" --wrap=SDL_RenderPresent --wrap=SDL_PollEvent --wrap=SDL_Quit --wrap=exit"
+wraps+=" --wrap=SDL_Init --wrap=SDL_GetWindowSize --wrap=SDL_GetCurrentDisplayMode"
 
 # As in ps5-opengl's folder.py: a bounded heap, prebuilt dependencies, and
 # the app heap's allocator wrappers.

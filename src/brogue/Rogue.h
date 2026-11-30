@@ -2338,6 +2338,11 @@ enum NGCommands {
     NG_HIGH_SCORES,
     NG_GAME_STATS,
     NG_QUIT,
+#ifdef BROGUE_PS5
+    NG_PS5_ZOOM_IN,     // the title screen's Display menu
+    NG_PS5_ZOOM_OUT,
+    NG_PS5_RESOLUTION,
+#endif
 };
 
 enum featTypes {
@@ -3071,6 +3076,14 @@ extern "C" {
     // made from the same table that maps the buttons. Lines are lineSize bytes apart, from lines.
     // Returns the number of lines written (at most maxLines).
     int ps5ControllerHelp(char *lines, int lineSize, int maxLines);
+    // The display, set on the title screen (Display). The zoom is the percentage of the screen
+    // the picture fills (70 to 100); a change is shown at once and returns the new zoom.
+    int ps5DisplayZoom(void);
+    int ps5ChangeDisplayZoom(int steps);
+    // The resolution as display lines: 1080, 1440 or 2160. Setting another one restarts the
+    // title at it, so it returns only if the restart was refused (it then applies at the next start).
+    int ps5DisplayResolution(void);
+    void ps5SetDisplayResolution(int height);
 #endif
     boolean getInputTextString(char *inputText,
                                const char *prompt,
