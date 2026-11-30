@@ -612,28 +612,31 @@ void updateTile(int row, int column, short charIndex,
 /*
 PS5: larger text (ps5TextZoom, the Options menu).
 
-The grid stays 100x34, drawn larger or smaller (80% to 120%). Three views:
+The grid stays 100x34, drawn larger or smaller (80% to 120%). Two views:
  - VIEW_FULL: the whole grid fills the screen (100%, the title and the whole-grid screens).
- - VIEW_PLAY: playing. The sidebar keeps the left edge (top to bottom, the rows that fit:
-   ps5SidebarRows), the message lines the top and the flavor line the bottom, each as wide as fits
+ - VIEW_PLAY: the sidebar keeps the left edge (top to bottom, the rows that fit: ps5SidebarRows),
+   the message lines the top and the flavor lines the bottom, each as wide as fits
    (ps5MessageColumns); the map fills the rest: scrolled to keep the player (or the cursor) in sight
    when it is larger than its room, centred in it when smaller.
- - VIEW_MENU: a menu is up. The whole grid at the text size: larger, scrolled to show the menus (made
-   only as large as lets them fit); smaller, from the top left corner.
+   The menus on screen (buttonInputLoop records them) are drawn whole over that, where they belong
+   but pushed in from the screen's edges; what is under them is not drawn. A menu too large for the
+   screen makes the whole view only as large as lets it fit.
 */
-enum { VIEW_FULL, VIEW_PLAY, VIEW_MENU };
+enum { VIEW_FULL, VIEW_PLAY };
 
 typedef struct {
     int mode, zoom;         // zoom: percent
     int width, height;      // the output (pixels)
     int gridWidth, gridHeight; // the whole grid at this zoom (pixels)
-    int originX, originY;   // VIEW_MENU: the first grid cell shown; VIEW_PLAY: the first map cell shown
-    int offsetX, offsetY;   // VIEW_PLAY: where the map starts in its room (pixels)
-    int sideRight, mapTop, mapBottom; // VIEW_PLAY: where the regions meet (pixels)
+    int originX, originY;   // the first map cell shown
+    int offsetX, offsetY;   // where the map starts in its room (pixels)
+    int sideRight, mapTop, mapBottom; // where the regions meet (pixels)
+    int menuLeft, menuTop, menuRight, menuBottom; // the menus' cells (menuRight > menuLeft: a menu is up)
+    SDL_Rect menu;          // where they are drawn (pixels)
 } PS5View;
 
 static PS5View view;            // as drawn
-static int cameraX, cameraY;    // VIEW_PLAY: the first map cell shown
+static int cameraX, cameraY;    // the first map cell shown
 
 static int edgeX(const PS5View *v, int i) { return i * v->gridWidth / COLS; }
 static int edgeY(const PS5View *v, int i) { return i * v->gridHeight / ROWS; }
@@ -656,6 +659,23 @@ static void follow(int *camera, int focus, int shown, int total) {
     *camera = clampInt(*camera, 0, total - shown);
 }
 
+static boolean inMenu(const PS5View *v, int x, int y) {
+    return x >= v->menuLeft && x < v->menuRight && y >= v->menuTop && y < v->menuBottom;
+}
+
+// Where the region's cell (column, row) starts: the sidebar, the messages, the map or the flavor lines.
+static void regionCorner(const PS5View *v, int x, int y, int *left, int *top) {
+    *left = (x <= STAT_BAR_WIDTH ? 0 : v->sideRight + v->offsetX);
+    if (x <= STAT_BAR_WIDTH || y < MESSAGE_LINES) {
+        *top = 0;
+    } else if (y >= MESSAGE_LINES + DROWS) {
+        *top = v->mapBottom - edgeY(v, MESSAGE_LINES + DROWS);
+    } else {
+        *top = v->mapTop + v->offsetY - edgeY(v, MESSAGE_LINES);
+    }
+    *left -= (x <= STAT_BAR_WIDTH ? 0 : edgeX(v, STAT_BAR_WIDTH + 1));
+}
+
 static PS5View chooseView(int width, int height) {
     PS5View v;
     const int zoom = ps5TextZoom();
@@ -667,6 +687,8 @@ static PS5View chooseView(int width, int height) {
     v.height = height;
 
     if (zoom != 100 && rogue.gameInProgress && ps5FullViewDepth == 0) {
+        v.mode = VIEW_PLAY;
+        v.zoom = zoom;
         if (ps5MenuDepth > 0) {
             // the menus' bounds
             int left = COLS, top = ROWS, right = 0, bottom = 0;
@@ -676,23 +698,13 @@ static PS5View chooseView(int width, int height) {
                 right = max(right, ps5MenuOrigin[i].window_x + ps5MenuSize[i].window_x);
                 bottom = max(bottom, ps5MenuOrigin[i].window_y + ps5MenuSize[i].window_y);
             }
-            left = clampInt(left, 0, COLS - 1);
-            top = clampInt(top, 0, ROWS - 1);
-            right = clampInt(right, left + 1, COLS);
-            bottom = clampInt(bottom, top + 1, ROWS);
-            const int fit = min(zoom, min(100 * COLS / (right - left), 100 * ROWS / (bottom - top)));
-            if (fit != 100) {
-                const int shownX = min(COLS, COLS * 100 / fit), shownY = min(ROWS, ROWS * 100 / fit);
-                v.mode = VIEW_MENU;
-                v.zoom = fit;
-                // scrolled no further than shows the menus: as much of the left (sidebar) and top (messages)
-                v.originX = clampInt(right - shownX, 0, COLS - shownX);
-                v.originY = clampInt(bottom - shownY, 0, ROWS - shownY);
-                // smaller: from the top left corner, where the sidebar is while playing
+            v.menuLeft = clampInt(left, 0, COLS - 1);
+            v.menuTop = clampInt(top, 0, ROWS - 1);
+            v.menuRight = clampInt(right, v.menuLeft + 1, COLS);
+            v.menuBottom = clampInt(bottom, v.menuTop + 1, ROWS);
+            if (zoom > 100) { // no larger than lets the menus fit
+                v.zoom = min(zoom, min(100 * COLS / (v.menuRight - v.menuLeft), 100 * ROWS / (v.menuBottom - v.menuTop)));
             }
-        } else {
-            v.mode = VIEW_PLAY;
-            v.zoom = zoom;
         }
     }
     v.gridWidth = width * v.zoom / 100;
@@ -715,8 +727,39 @@ static PS5View chooseView(int width, int height) {
         // a map smaller than its room sits in the middle of it
         v.offsetX = max(0, (width - v.sideRight - edgeX(&v, DCOLS)) / 2);
         v.offsetY = max(0, (v.mapBottom - v.mapTop - edgeY(&v, DROWS)) / 2);
+
+        if (v.menuRight > v.menuLeft) {
+            // where the menus' corner belongs (the map unscrolled), pushed in from the screen's edges
+            int left, top;
+            regionCorner(&v, v.menuLeft, v.menuTop, &left, &top);
+            v.menu.w = edgeX(&v, v.menuRight) - edgeX(&v, v.menuLeft);
+            v.menu.h = edgeY(&v, v.menuBottom) - edgeY(&v, v.menuTop);
+            v.menu.x = clampInt(left + edgeX(&v, v.menuLeft), 0, max(0, width - v.menu.w));
+            v.menu.y = clampInt(top + edgeY(&v, v.menuTop), 0, max(0, height - v.menu.h));
+        }
     }
     return v;
+}
+
+// Cuts `shown` (a cell outside the menus) to its part beside them; false if none is.
+static boolean besideMenu(const PS5View *v, SDL_Rect *shown) {
+    const SDL_Rect *m = &v->menu;
+
+    if (v->menuRight <= v->menuLeft || !SDL_HasIntersection(shown, m)) return true;
+    if (shown->x < m->x) {
+        shown->w = m->x - shown->x;
+    } else if (shown->y < m->y) {
+        shown->h = m->y - shown->y;
+    } else if (shown->x + shown->w > m->x + m->w) {
+        shown->w -= m->x + m->w - shown->x;
+        shown->x = m->x + m->w;
+    } else if (shown->y + shown->h > m->y + m->h) {
+        shown->h -= m->y + m->h - shown->y;
+        shown->y = m->y + m->h;
+    } else {
+        return false;
+    }
+    return true;
 }
 
 // Where cell (x, y) goes on the screen, and the region it must stay inside. False if it is not shown.
@@ -724,11 +767,11 @@ static boolean cellRect(const PS5View *v, int x, int y, SDL_Rect *cell, SDL_Rect
     int column = x, row = y, left = 0, top = 0;
 
     *region = (SDL_Rect) { 0, 0, v->width, v->height };
-    if (v->mode == VIEW_MENU) {
-        column = x - v->originX;
-        row = y - v->originY;
-        left = v->offsetX;
-        top = v->offsetY;
+    if (v->mode == VIEW_PLAY && inMenu(v, x, y)) {          // a menu
+        column = x - v->menuLeft;
+        row = y - v->menuTop;
+        left = v->menu.x;
+        top = v->menu.y;
     } else if (v->mode == VIEW_PLAY) {
         const int right = v->width - v->sideRight;
         if (x <= STAT_BAR_WIDTH) {                          // the sidebar
@@ -826,6 +869,9 @@ void updateScreen() {
     //  2.  Textures[2]
     //  3.  Textures[3]
 
+#ifdef BROGUE_PS5
+    for (int pass = 0; pass < 2; pass++) // the menus last, over everything else
+#endif
     for (int step = -1; step < numTextures; step++) {
 
         for (int x = 0; x < COLS; x++) {
@@ -837,7 +883,10 @@ void updateScreen() {
             for (int y = 0; y < ROWS; y++) {
 #ifdef BROGUE_PS5
                 SDL_Rect cell, region, shown;
+                const boolean menuCell = (view.mode == VIEW_PLAY && inMenu(&view, x, y));
+                if (menuCell != (pass == 1)) continue;
                 if (!cellRect(&view, x, y, &cell, &region) || !SDL_IntersectRect(&cell, &region, &shown)) continue;
+                if (!menuCell && !besideMenu(&view, &shown)) continue; // under a menu
                 int tileWidth = cell.w, tileHeight = cell.h;
 #else
                 int tileHeight = ((y+1) * outputHeight / ROWS) - (y * outputHeight / ROWS);

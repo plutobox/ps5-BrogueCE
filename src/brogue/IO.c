@@ -3555,14 +3555,25 @@ void flavorMessage(const char *msg) {
     upperCase(&(text[i]));
 
 #ifdef BROGUE_PS5
-    // Larger text: cut the line where the screen ends.
-    for (i = 0, j = 0; text[i]; i++) {
-        if (text[i] == COLOR_ESCAPE) {
-            i += 3;
-        } else if (++j > MESSAGE_COLUMNS) {
-            text[i] = '\0';
-            break;
+    if (MESSAGE_COLUMNS < DCOLS) {
+        // Larger text: the line is narrower, so it wraps onto the bottom line (blank on the PS5).
+        char wrapped[COLS*20];
+        char *line = wrapped;
+        wrapText(wrapped, text, MESSAGE_COLUMNS);
+        for (j = ROWS - 2; j < ROWS; j++) {
+            char *end = (line ? strchr(line, '\n') : NULL);
+            if (end) *end = '\0';
+            short length = 0;
+            if (line) {
+                printString(line, mapToWindowX(0), j, &flavorTextColor, &black, 0);
+                length = strLenWithoutEscapes(line);
+            }
+            for (i = length; i < DCOLS; i++) {
+                plotCharWithColor(' ', (windowpos) { mapToWindowX(i), j }, &black, &black);
+            }
+            line = (end ? end + 1 : NULL);
         }
+        return;
     }
 #endif
     printString(text, mapToWindowX(0), ROWS - 2, &flavorTextColor, &black, 0);

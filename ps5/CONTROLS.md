@@ -187,9 +187,12 @@ remembers it.
 With larger text, the sidebar, the messages and the line under the map keep
 their places at the edges of the screen, and the map shows the part around
 you (or around the cursor while you look or aim), scrolling as you move.
-With smaller text, the map sits in the middle of its space. Menus are drawn
-at the text size too; the title screen and full-screen pages (help, feats,
-discoveries, high scores, the message log) stay at the normal size.
+With smaller text, the map sits in the middle of its space. A flavor line
+too long for the narrower space wraps onto the line below it. Menus are
+drawn at the text size over the map, inside the screen, while the sidebar
+and messages stay where they are; the title screen and full-screen pages
+(help, feats, discoveries, high scores, the message log) stay at the normal
+size.
 
 ## Messages
 
