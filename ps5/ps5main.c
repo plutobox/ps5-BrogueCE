@@ -11,7 +11,7 @@
  * The game's data is read-only at the title root, /app0 (assets/).  Saves,
  * recordings, scores and settings go under /download0/brogue (ps5_io.h
  * redirects Brogue's relative paths there).  A title may not exit, so exit()
- * waits for the player to close the title from the home screen.
+ * asks the shell to close the title.
  */
 #include <SDL.h>
 #include <GL/glcorearb.h>
@@ -99,6 +99,7 @@ DIR *ps5io_opendir(const char *path)
 /* ---- Console services ---------------------------------------------------- */
 
 int sceKernelUsleep(unsigned int microseconds);
+int sceSystemServiceLoadExec(const char *path, const char *const *argv);
 int sceUserServiceInitialize(void *params);
 int sceUserServiceGetForegroundUser(int *user_id);
 
@@ -2039,44 +2040,28 @@ static Uint32 remote_keys(Uint32 interval, void *unused)
 extern void writeSettingsToConfig(void);
 static int brogue_started; /* its settings are loaded: safe to write them back */
 
-/* Brogue has saved or ended the game: say so, and how to leave. */
-static void farewell(int status)
-{
-    const char *headline = status == 0 ? "Until next time."
-                                       : "Brogue has stopped.";
-    const char *advice = "Press the PS button and close Brogue to leave.";
-    SDL_Rect all;
-    int y;
-
-    if (!screen)
-        return;
-    all.x = all.y = 0;
-    all.w = screen->w;
-    all.h = screen->h;
-    fill_rect(0, 0, screen->w, screen->h, bar_background);
-    y = screen->h / 2 - 48;
-    draw_text((screen->w - text_width(headline)) / 2, y, headline, bar_text);
-    draw_text((screen->w - text_width(advice)) / 2, y + 64, advice, bar_dim);
-    upload_from(screen, &all);
-    hint_context = -2; /* no hint bar over the message */
-    present();
-}
-
-/* A native title may not exit: exit() raises SIGSYS.  Brogue has saved or
- * ended the game by now; save its settings (it does so with atexit, which
- * this does not reach), then wait for the player to close the title. */
+/* A native title may not exit: exit() raises SIGSYS, and returning from
+ * _start faults.  The only clean ending is to ask the shell to close the
+ * title, which brings the home screen back.
+ *
+ * Brogue reaches exit() after it has saved or ended the game, and after
+ * SDL_Quit() (sdl2-platform.c), which has already closed the display: draw
+ * nothing here.  Save the settings (Brogue does so with atexit, which this
+ * does not reach), flush the log, and ask to be closed. */
 void __wrap_exit(int status)
 {
-    printf("brogue: exited (status %d) from %p; brogue_main is at %p; close it "
-           "from the home screen\n", status, __builtin_return_address(0),
-           (void *) brogue_main);
-    printf("brogue: last SDL error: %s\n", SDL_GetError());
+    int rc;
+
+    printf("brogue: exited (status %d) from %p; brogue_main is at %p\n",
+           status, __builtin_return_address(0), (void *) brogue_main);
     if (brogue_started)
         writeSettingsToConfig();
     fflush(NULL);
-    farewell(status);
-    for (;;)
-        sceKernelUsleep(1000000);
+    rc = sceSystemServiceLoadExec("exit", NULL);
+    printf("brogue: asked the shell to close the title (rc %#x)\n", rc);
+    fflush(NULL);
+    for (;;) /* the shell closes the title asynchronously */
+        sceKernelUsleep(100000);
 }
 
 int main(int argc, char **argv)
