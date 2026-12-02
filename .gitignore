@@ -27,3 +27,6 @@ ps5/brogue-native.objs
 # Native toolchain downloads and release staging
 /ps5/.deps/
 /dist/
+
+# Stray saved web pages (e.g. wget/curl downloads)
+/index.html
