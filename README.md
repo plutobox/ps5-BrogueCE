@@ -57,6 +57,36 @@ required packages are:
 You can also run `./make-link-for-desktop.sh` to generate a .desktop file to
 place on your desktop or applications folder.
 
+### PlayStation 5
+
+This fork runs Brogue as a native PS5 homebrew title (PPSA92043). A release is
+an installable title folder in a ZIP, for ShadowMountPlus or the PS5 homebrew
+catalog. To build it yourself, see [ps5/README.md](ps5/README.md) and
+[ps5/releases.md](ps5/releases.md).
+
+It is played with a DualSense:
+
+- **Moving:** the left stick (8 directions) or the D-pad. Hold **L1** to keep
+  the stick to diagonals.
+- **Run mode:** press **L3** (the left stick) to turn it on or off. While it is
+  on, the stick and the D-pad run until something comes up, like shift and a
+  direction on a keyboard. The hint bar shows **Run: off**, or **Run: on** in
+  amber.
+- **Actions:**
+  - **Cross:** look, or travel to the place you're looking at.
+  - **Square:** explore. Hold it to explore without animating.
+  - **Triangle:** search.
+  - **L2:** inventory. Hold it for the item wheel.
+  - **R2:** rest. Hold it for the rest wheel.
+  - **L1 / R1:** stairs.
+  - **Options:** the game menu.
+  - **Touchpad:** the messages so far.
+- **Help:** a hint bar along the bottom lists the buttons that work on the
+  current screen. **R3** opens the full controls page at almost any time.
+
+Text size is in the Options menu. When you need to type, the system keyboard
+opens. Every control is listed in [ps5/CONTROLS.md](ps5/CONTROLS.md).
+
 ### More information
 
 Graphical tiles are included; press 'G' to toggle them.

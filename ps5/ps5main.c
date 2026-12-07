@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "ps5_io.h"
+#include "ps5_pad_controls.h" /* contexts, buttons, wheels, bindings */
 
 #define STORAGE "/download0/brogue"
 
@@ -41,15 +42,6 @@ extern int ps5HintContext(void);
 extern unsigned padButtonLoopGeneration;
 /* IO.c: Brogue's message width and sidebar rows for the text size. */
 extern void ps5ApplyTextZoom(void);
-enum {
-    CONTEXT_MAP, CONTEXT_CURSOR, CONTEXT_AIM, CONTEXT_BUTTONS,
-    CONTEXT_ACKNOWLEDGE, CONTEXT_TEXT, CONTEXT_DEATH, CONTEXT_COUNT
-};
-
-/* Brogue's own key codes (Rogue.h), for the keys that are not characters. */
-#define PAD_MENU_KEY 63290
-#define PAD_HELP_KEY 63291
-#define PAD_CONTROL_KEY(c) (63300 + (c)) /* control-<c> */
 
 /* ---- Paths: relative file names go to the writable storage -------------- */
 
@@ -781,120 +773,6 @@ static int draw_badge(int x, int y, const char *label, rgb colour)
     return x + w;
 }
 
-/* ---- The controls: one table ----------------------------------------------- */
-
-/* DualSense button indices from SDL's PS5 joystick driver (btn_map in
- * src/joystick/ps5/SDL_ps5joystick.c); its axes are the two sticks, then
- * the triggers. */
-enum {
-    B_CROSS = 0, B_CIRCLE, B_SQUARE, B_TRIANGLE, B_TOUCHPAD, B_SHARE,
-    B_OPTIONS, B_L3, B_R3, B_L1, B_R1, B_UP, B_DOWN, B_LEFT, B_RIGHT,
-    B_L2, B_R2, B_COUNT
-};
-enum { AXIS_LX, AXIS_LY, AXIS_RX, AXIS_RY };
-
-static const char *const button_names[B_COUNT] = {
-    "Cross", "Circle", "Square", "Triangle", "Touchpad", "Create", "Options",
-    "L3", "R3", "L1", "R1", "Up", "Down", "Left", "Right", "L2", "R2",
-};
-
-/* A wheel: held on its button, a slice is pointed at with a stick and done
- * when the button is let go.  Slices go clockwise from the top. */
-struct slice { const char *name; SDL_Keycode key; };
-struct wheel { const char *title; int count; struct slice slices[8]; };
-
-/* What can be done with an item; each then asks which one.  The inventory
- * is at the top (naming an item is in its details there); pairs sit side by
- * side: throw and re-throw, remove and equip.  Eight slices, one for each
- * way a stick points. */
-static const struct wheel item_wheel = { "Items", 8, {
-    { "Inventory", 'i' }, { "Apply", 'a' }, { "Throw", 't' },
-    { "Re-throw", 'T' }, { "Drop", 'd' }, { "Swap gear", 'w' },
-    { "Remove", 'r' }, { "Equip", 'e' },
-} };
-/* Letting time pass.  A side slice has room for about eleven characters
- * between the hub and the rim; longer names reach into the hub. */
-static const struct wheel rest_wheel = { "Rest", 4, {
-    { "Rest a turn", 'z' }, { "Search x5", PAD_CONTROL_KEY('s') },
-    { "Rest until better", 'Z' }, { "Autopilot", 'A' },
-} };
-
-#define IN(context) (1u << (context))
-#define C_MAP IN(CONTEXT_MAP)
-#define C_CURSOR IN(CONTEXT_CURSOR)
-#define C_AIM IN(CONTEXT_AIM)
-#define C_POINT (C_CURSOR | C_AIM)
-#define C_BUTTONS IN(CONTEXT_BUTTONS)
-#define C_ACK IN(CONTEXT_ACKNOWLEDGE)
-#define C_TEXT IN(CONTEXT_TEXT)
-#define C_DEATH IN(CONTEXT_DEATH)
-#define C_ANY (~0u)
-
-/* What a button does, for what Brogue is asking.  The first row with the
- * button and the context is the one: the button sends `key` (on a tap, if
- * the row has a wheel), the hint bar shows `hint` (under `badge`, or the
- * button's name), and the controls page (R3) shows `help` for the dungeon's
- * rows.  The bar lists a context's hints in the order of this table. */
-struct binding {
-    int button;
-    unsigned contexts;
-    SDL_Keycode key;
-    const char *hint;
-    const char *help;
-    const struct wheel *wheel;
-    const char *badge;
-};
-
-static const struct binding bindings[] = {
-    /* The dungeon.  Face buttons act on the world around you; L2 is your
-     * items, R2 time passing, L1 and R1 the stairs, Options the game. */
-    { B_CROSS,    C_MAP, SDLK_RETURN, "Look",
-      "look at a place; again to travel there" },
-    { B_SQUARE,   C_MAP, 'x', "Explore", "explore until something comes up" },
-    { B_TRIANGLE, C_MAP, 's', "Search", "search for secrets (hold: keep on)" },
-    { B_L2,       C_MAP, 'i', "Inventory", "the item wheel; let go: your inventory",
-      &item_wheel },
-    { B_R2,       C_MAP, 'z', "Rest", "rest a turn; hold: the rest wheel",
-      &rest_wheel },
-    { B_L1,       C_MAP, '<', "Stairs", "stairs up; hold: lock the stick to diagonals",
-      NULL, "L1 R1" },
-    { B_R1,       C_MAP, '>', NULL, "travel to the stairs down" },
-    { B_OPTIONS,  C_MAP, PAD_MENU_KEY, "Menu",
-      "the game: save, quit, settings, feats" },
-    { B_TOUCHPAD, C_MAP, 'M', NULL, "the messages so far" },
-    { B_R3,       C_MAP | C_CURSOR, PAD_HELP_KEY, "Help", "these controls" },
-    { B_CIRCLE,   C_MAP, SDLK_ESCAPE, NULL, "stop; clear a message" },
-    /* Looking and aiming: the stick or the d-pad moves the cursor. */
-    { B_UP,       C_CURSOR, SDLK_UP, "Move cursor", NULL, NULL, "D-pad" },
-    { B_UP,       C_AIM, SDLK_UP, "Aim", NULL, NULL, "D-pad" },
-    { B_CROSS,    C_CURSOR, SDLK_RETURN, "Go here" },
-    { B_CROSS,    C_AIM, SDLK_RETURN, "Confirm" },
-    { B_TRIANGLE, C_CURSOR, SDLK_TAB, "Next thing" },
-    { B_TRIANGLE, C_AIM, SDLK_TAB, "Next target" },
-    { B_CIRCLE,   C_POINT, SDLK_ESCAPE, "Cancel" },
-    { B_L1,       C_POINT, '<' },
-    { B_R1,       C_POINT, '>' },
-    /* Menus and dialogs. */
-    { B_UP,       C_BUTTONS, SDLK_UP, "Choose", NULL, NULL, "D-pad" },
-    { B_CROSS,    C_BUTTONS, SDLK_RETURN, "Select" },
-    { B_CIRCLE,   C_BUTTONS, SDLK_ESCAPE, "Back" },
-    /* A message to dismiss; a line of text typed without the keyboard. */
-    { B_CROSS,    C_ACK, SDLK_RETURN, "Continue" },
-    { B_CROSS,    C_TEXT, SDLK_RETURN, "Done" },
-    /* "You die...": the pack once more, then on. */
-    { B_TRIANGLE, C_DEATH, 'i', "Inventory" },
-    { B_CROSS,    C_DEATH, ' ', "Continue" },
-    { B_CIRCLE,   C_TEXT, SDLK_ESCAPE, "Cancel" },
-    /* The d-pad moves whatever there is to move; Cross and Circle are
-     * Return and Escape everywhere else. */
-    { B_UP,       C_MAP | C_POINT | C_BUTTONS, SDLK_UP },
-    { B_DOWN,     C_MAP | C_POINT | C_BUTTONS, SDLK_DOWN },
-    { B_LEFT,     C_MAP | C_POINT | C_BUTTONS, SDLK_LEFT },
-    { B_RIGHT,    C_MAP | C_POINT | C_BUTTONS, SDLK_RIGHT },
-    { B_CROSS,    C_ANY, SDLK_RETURN },
-    { B_CIRCLE,   C_ANY, SDLK_ESCAPE },
-};
-
 /* The row for a button, for what Brogue is asking; NULL if it does nothing. */
 static const struct binding *find_binding(int button, int context)
 {
@@ -976,7 +854,13 @@ struct hint {
     int symbol;             /* an enum symbol, or -1 for a named button */
     const char *button;     /* the named button */
     const char *action;
+    int lit;                /* a mode that is on: drawn in run_on_colour */
 };
+
+/* Run mode, turned on and off by L3 in the dungeon: the stick and the d-pad
+ * run (run_keys) instead of taking a step.  Off at each start. */
+static int run_mode;
+static const rgb run_on_colour = { 255, 200, 90 };
 
 static const rgb symbol_colour[] = {
     [S_CROSS] = { 120, 160, 255 }, [S_CIRCLE] = { 255, 110, 110 },
@@ -1023,6 +907,11 @@ static int collect_hints(int context, struct hint *out, int max)
         out[n].symbol = b->badge ? -1 : symbol_of(b->button);
         out[n].button = b->badge ? b->badge : button_names[b->button];
         out[n].action = b->hint;
+        out[n].lit = 0;
+        if (b->button == B_L3 && !b->key) {
+            out[n].action = run_mode ? "Run: on" : "Run: off";
+            out[n].lit = run_mode;
+        }
         n++;
     }
     return n;
@@ -1075,7 +964,7 @@ static void draw_hints(int context)
         } else {
             x = draw_badge(x, y, h->button, named_colour);
         }
-        x = draw_text(x + S(12), y, h->action, bar_text);
+        x = draw_text(x + S(12), y, h->action, h->lit ? run_on_colour : bar_text);
     }
 }
 
@@ -1777,6 +1666,9 @@ static int stick_waiting;       /* stick_target is to be sent... */
 static Uint32 stick_send_at;    /* ...at this SDL_GetTicks() */
 static int diagonal_lock;       /* L1 held: diagonal moves only */
 static int diagonal_lock_used;  /* the stick moved with it: not a tap */
+static int stick_spent;         /* it ran: nothing more until centred */
+static const struct binding *hold_pending; /* down, hold_key not yet sent */
+static Uint32 hold_since;
 
 /* Printable characters go to Brogue as text, the rest as key presses. */
 static void push_key(SDL_Keycode sym)
@@ -1877,6 +1769,8 @@ static void cancel_repeat(void)
     stick_target = -1;
     stick_waiting = 0;
     diagonal_lock = 0;
+    stick_spent = 0;
+    hold_pending = NULL;
     held = NULL;
     wheel_open = 0;
 }
@@ -1921,6 +1815,12 @@ static void stick_update(void)
     int direction = stick_direction(left_x, left_y, stick_target,
                                     ps5HintContext(), diagonal_lock);
 
+    if (stick_spent) {
+        /* a run is one push: let the stick come back before the next */
+        if (direction < 0)
+            stick_spent = 0;
+        return;
+    }
     if (direction == stick_target)
         return;
     stick_stop();
@@ -1944,6 +1844,14 @@ static int stick_due(void)
     k = direction_keys[stick_target];
     if (stick_target % 2 && !eight_way(ps5HintContext()))
         return 0; /* a menu came up meanwhile: no letters as hotkeys */
+    if (run_mode && ps5HintContext() == CONTEXT_MAP) {
+        /* Sent once, not repeated: Brogue runs until something comes up,
+         * and a repeat would set off again. */
+        push_key(run_keys[stick_target]);
+        stick_target = -1;
+        stick_spent = 1;
+        return 1;
+    }
     stick_key = k;
     push_key(k);
     start_repeat(k, REPEAT_STICK);
@@ -1966,6 +1874,16 @@ static int repeat_due(void)
     }
     SDL_UnlockMutex(rep_lock);
     return sent;
+}
+
+/* A button with a hold_key, held long enough: send it (once). */
+static void hold_update(void)
+{
+    if (hold_pending
+        && SDL_TICKS_PASSED(SDL_GetTicks(), hold_since + WHEEL_HOLD_MS)) {
+        push_key(hold_pending->hold_key);
+        hold_pending = NULL;
+    }
 }
 
 /* A held wheel button: up once held long enough or a stick is pushed; the
@@ -2046,6 +1964,7 @@ int __wrap_SDL_PollEvent(SDL_Event *e)
         return 1;
     }
     sync_wheel();
+    hold_update();
     if (stick_due() | repeat_due())
         return __real_SDL_PollEvent(e);
     if (refresh_hints())
@@ -2065,6 +1984,7 @@ int ps5PumpInput(void)
     note_pad_read();
     SDL_PumpEvents();
     sync_wheel();
+    hold_update();
     stick_due();
     repeat_due();
     if (refresh_hints())
@@ -2106,6 +2026,27 @@ static void button_down(int button)
             return;
         }
     }
+    if (hold_pending && button != hold_pending->button) {
+        /* another button before the hold: the tap it was */
+        push_key(hold_pending->key);
+        hold_pending = NULL;
+    }
+    if (button == B_L3 && ps5HintContext() == CONTEXT_MAP) {
+        /* L3 turns run mode on and off; the hint bar shows which. */
+        run_mode = !run_mode;
+        stop_all_repeats();
+        stick_stop();
+        hint_context = -1;
+        return;
+    }
+    if (run_mode && ps5HintContext() == CONTEXT_MAP
+        && button >= B_UP && button <= B_RIGHT) {
+        static const int dpad_direction[] = { 0, 4, 6, 2 }; /* up down left right */
+
+        stop_all_repeats();
+        push_key(run_keys[dpad_direction[button - B_UP]]);
+        return;
+    }
     if (button == B_L1 && eight_way(ps5HintContext())) {
         /* Held, L1 locks the stick to diagonals; a tap is still the
          * stairs up, sent when it is let go. */
@@ -2126,12 +2067,22 @@ static void button_down(int button)
         wheel_choice = -1;
         return;
     }
+    if (b->hold_key) {
+        hold_pending = b;
+        hold_since = SDL_GetTicks();
+        return;
+    }
     push_key(b->key);
     start_repeat(b->key, button);
 }
 
 static void button_up(int button)
 {
+    if (hold_pending && button == hold_pending->button) {
+        push_key(hold_pending->key); /* let go before the hold: a tap */
+        hold_pending = NULL;
+        return;
+    }
     if (held && button == held->button) {
         const struct binding *b = held;
 
@@ -2208,8 +2159,9 @@ static int SDLCALL input_filter(void *unused, SDL_Event *e)
  * it, so the game can be driven over FTP.  "\n" is Return, and ^ escapes
  * the controller: ^[ Circle, ^X Cross, ^S Square, ^T Triangle, ^O Options,
  * ^P the touchpad, ^U ^D ^L ^R the d-pad, ^1 ^2 L1 and R1, ^3 ^4 L2 and R2
- * (a tap), ^5 ^6 L3 and R3; ^( ^) hold and let go of L2, ^{ ^} of R2, and
- * ^@<1-9> the right stick as a numpad direction (5: centred). */
+ * (a tap), ^5 ^6 L3 and R3; ^( ^) hold and let go of L2, ^{ ^} of R2,
+ * ^@<1-9> the right stick and ^#<1-9> the left one as a numpad direction
+ * (5: centred), and ^+<c> ^-<c> hold and let go of the button ^<c> taps. */
 static void remote_event(Uint32 type, int index, int value)
 {
     SDL_Event e, wrapper;
@@ -2265,6 +2217,18 @@ static Uint32 remote_keys(Uint32 interval, void *unused)
 
                 remote_event(SDL_JOYAXISMOTION, AXIS_RX, (d % 3 - 1) * 30000);
                 remote_event(SDL_JOYAXISMOTION, AXIS_RY, (1 - d / 3) * 30000);
+            } else if (c == '#' && i + 1 < n && keys[i + 1] >= '1' && keys[i + 1] <= '9') {
+                int d = keys[++i] - '1';
+
+                remote_event(SDL_JOYAXISMOTION, AXIS_LX, (d % 3 - 1) * 30000);
+                remote_event(SDL_JOYAXISMOTION, AXIS_LY, (1 - d / 3) * 30000);
+            } else if ((c == '+' || c == '-') && i + 1 < n) {
+                char b = keys[++i];
+
+                for (e = 0; e < SDL_arraysize(escapes); e++)
+                    if (escapes[e].code == b)
+                        remote_event(c == '+' ? SDL_JOYBUTTONDOWN : SDL_JOYBUTTONUP,
+                                     escapes[e].button, 0);
             } else
                 for (e = 0; e < SDL_arraysize(escapes); e++)
                     if (escapes[e].code == c) {
