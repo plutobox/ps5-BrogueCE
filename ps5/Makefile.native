@@ -23,16 +23,12 @@ CC := env PS5_PAYLOAD_SDK=$(PS5_NATIVE_SDK) sh $(PS5_NATIVE_TEMPLATE)/tooling/pr
 
 OUT := $(PS5DIR)/obj-native
 
-BASEFLAGS := -O2 -g -D__PROSPERO__ -DPS5_NATIVE -fPIC -ffunction-sections \
+include $(PS5DIR)/defs.mk  # PS5_TARGET_DEFS, BROGUEDEFS, BROGUEINC
+
+BASEFLAGS := -O2 -g $(PS5_TARGET_DEFS) -fPIC -ffunction-sections \
              -fdata-sections
-# The title root, /app0, holds assets/ (DATADIR); everything the game writes
-# goes under /download0/brogue (ps5_io.h, ps5main.c).
-BROGUEDEFS := -DBROGUE_SDL -DBROGUE_PS5 -DDATADIR=/app0 \
-              -DBROGUE_EXTRA_VERSION='"-ps5"'
 SDLINC := -isystem $(PS5_SDL2_PREFIX)/include/SDL2 -D_THREAD_SAFE \
           -isystem $(PS5_PACBREW_PREFIX)/include/SDL2
-BROGUEINC := -I$(BROGUE)/src/brogue -I$(BROGUE)/src/platform \
-             -I$(BROGUE)/src/variants -I$(BROGUE)/external/cJSON
 BROGUEFLAGS := -std=gnu99 -Wall -Wno-parentheses -Wno-unused-result \
                -Wno-format-overflow -Werror=implicit -include $(PS5DIR)/ps5_io.h
 
@@ -72,7 +68,7 @@ $(OUT)/cJSON.o: $(BROGUE)/external/cJSON/cJSON.c
 	$(CC) $(BASEFLAGS) -w -c -o $@ $<
 
 # The entry point and the glue: not Brogue's own sources, so no ps5_io.h.
-$(OUT)/ps5main.o: $(PS5DIR)/ps5main.c $(HEADERS)
+$(OUT)/ps5main.o: $(PS5DIR)/ps5main.c $(PS5DIR)/ps5_pad_controls.h $(HEADERS)
 	@mkdir -p $(@D)
 	$(CC) $(BASEFLAGS) -Wall -DSDL_MAIN_HANDLED $(EXTRA) $(BROGUEDEFS) $(BROGUEINC) \
 	    $(SDLINC) -isystem $(PS5_OPENGL_PREFIX)/include -c -o $@ $<

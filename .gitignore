@@ -30,3 +30,6 @@ ps5/brogue-native.objs
 
 # Stray saved web pages (e.g. wget/curl downloads)
 /index.html
+ps5/test/pad_keys_test
+ps5/test/known_keys.inc
+ps5/test/known_keys.inc.tmp
