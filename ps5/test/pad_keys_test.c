@@ -2,8 +2,8 @@
  *
  *   make -C ps5/test     -> one line per failure, then verdict=PASS|FAIL cases=<n>
  *
- * Every key a button or wheel slice sends in the dungeon must be one Brogue
- * acts on there.  The bindings name keys by Rogue.h's names, so this catches
+ * Every key a button, a held button, a wheel slice or run mode sends in the
+ * dungeon must be one Brogue acts on there.  The bindings name keys by Rogue.h's names, so this catches
  * a name Brogue no longer acts on in the dungeon, or an SDL key it never
  * receives.  A key goes through the SDL platform's eventFromKey()
  * (src/platform/sdl2-platform.c), mirrored in brogue_key() below, and then
@@ -100,9 +100,22 @@ int main(void)
 
         if (!(bindings[i].contexts & C_MAP))
             continue;
-        snprintf(what, sizeof what, "%s in the dungeon",
-                 button_names[bindings[i].button]);
-        check_dungeon_key(bindings[i].key, what);
+        if (bindings[i].key) { /* 0: ps5main.c's own (L3, run mode) */
+            snprintf(what, sizeof what, "%s in the dungeon",
+                     button_names[bindings[i].button]);
+            check_dungeon_key(bindings[i].key, what);
+        }
+        if (bindings[i].hold_key) {
+            snprintf(what, sizeof what, "%s held in the dungeon",
+                     button_names[bindings[i].button]);
+            check_dungeon_key(bindings[i].hold_key, what);
+        }
+    }
+    for (s = 0; s < (int) SDL_arraysize(run_keys); s++) {
+        char what[64];
+
+        snprintf(what, sizeof what, "run mode: direction %d", s);
+        check_dungeon_key(run_keys[s], what);
     }
     for (i = 0; i < SDL_arraysize(wheels); i++)
         for (s = 0; s < wheels[i]->count; s++) {

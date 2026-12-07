@@ -38,14 +38,16 @@ own on-screen keyboard opens. Its hint bar reads **✕** Done · **○** Cancel.
 Hint bar:
 
 > **✕** Look · **□** Explore · **△** Search · **L2** Inventory · **R2** Rest ·
-> **L1 R1** Stairs · **Options** Menu · **R3** Help
+> **L1 R1** Stairs · **L3** Run: off · **Options** Menu · **R3** Help
+
+The **L3** hint shows run mode: **Run: off**, or **Run: on** in amber.
 
 | Button | Tap | Hold |
 | --- | --- | --- |
-| Left stick | move or attack in any of 8 directions | keep walking |
-| D-pad | move or attack (up, down, left, right) | keep walking |
+| Left stick | move or attack in any of 8 directions (run mode: run) | keep walking |
+| D-pad | move or attack (up, down, left, right) (run mode: run) | keep walking |
 | ✕ Cross | look at a place; press again to travel there | |
-| □ Square | explore until something comes up | |
+| □ Square | explore until something comes up | explore without animating (fast forward) |
 | △ Triangle | search for secrets | keep searching |
 | ○ Circle | stop; clear a message | |
 | L2 | open your inventory | open the **item wheel** (below) |
@@ -56,7 +58,8 @@ Hint bar:
 | Touchpad (press) | show the messages so far | |
 | R3 (press) | open the controls page | |
 | Right stick | does nothing on its own; it chooses on the wheels | |
-| L3, Create | not used | |
+| L3 (press) | run mode on/off (below) | |
+| Create | not used | |
 
 ### Moving with the left stick
 
@@ -74,6 +77,19 @@ Hint bar:
 - **L1 tap vs hold:** tap L1 without moving the stick and you travel to the
   stairs up when you let go. If you moved the stick while holding L1, letting
   go does nothing more.
+
+### Run mode (L3)
+
+Press the left stick in (L3) to turn run mode on, and again to turn it off.
+The hint bar shows which: **Run: off**, or **Run: on** in amber. Run mode is
+off each time Brogue starts.
+
+- **Run mode on:** a push of the stick or a press of the D-pad runs that way
+  until something comes up, as shift with a direction does on a keyboard.
+  One push is one run: let the stick come back to the middle before the next.
+  Holding L1 still limits the stick to diagonals.
+- **Run mode off:** the stick and the D-pad take one step, as before.
+- Run mode only applies in the dungeon. Menus, looking and aiming move as usual.
 
 ## The wheels (L2 and R2)
 
@@ -220,12 +236,13 @@ Controller
  L1 + left stick  diagonals only: hold L1, then push toward a corner
            D-pad  move or attack
            Cross  look at a place; again to travel there
-          Square  explore until something comes up
+          Square  explore until something comes up; hold: fast
         Triangle  search for secrets (hold: keep on)
               L2  the item wheel; let go: your inventory
               R2  rest a turn; hold: the rest wheel
               L1  stairs up; hold: lock the stick to diagonals
               R1  travel to the stairs down
+              L3  run mode on/off: the stick and D-pad run
          Options  the game: save, quit, settings, feats
         Touchpad  the messages so far
               R3  these controls

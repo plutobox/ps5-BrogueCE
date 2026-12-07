@@ -75,11 +75,25 @@ static const struct wheel rest_wheel = { "Rest", 4, {
 #define C_DEATH IN(CONTEXT_DEATH)
 #define C_ANY (~0u)
 
+/* Run mode (L3 turns it on and off; ps5main.c): the stick and the d-pad run
+ * instead of taking a step, as shift or control with a direction does.  By
+ * direction, 0 up and clockwise, as ps5main.c's direction_keys.  Brogue's
+ * letters, since control with an arrow is no key it knows. */
+static const SDL_Keycode run_keys[8] = {
+    PAD_CONTROL_KEY(UP_KEY), PAD_CONTROL_KEY(UPRIGHT_KEY),
+    PAD_CONTROL_KEY(RIGHT_KEY), PAD_CONTROL_KEY(DOWNRIGHT_KEY),
+    PAD_CONTROL_KEY(DOWN_KEY), PAD_CONTROL_KEY(DOWNLEFT_KEY),
+    PAD_CONTROL_KEY(LEFT_KEY), PAD_CONTROL_KEY(UPLEFT_KEY),
+};
+
 /* What a button does, for what Brogue is asking.  The first row with the
  * button and the context is the one: the button sends `key` (on a tap, if
  * the row has a wheel), the hint bar shows `hint` (under `badge`, or the
  * button's name), and the controls page (R3) shows `help` for the dungeon's
- * rows.  The bar lists a context's hints in the order of this table. */
+ * rows.  The bar lists a context's hints in the order of this table.  A row
+ * with a `hold_key` sends it instead once the button has been held for
+ * WHEEL_HOLD_MS, and `key` only if it is let go sooner.  A `key` of 0 is a
+ * button ps5main.c handles itself (L3, run mode). */
 struct binding {
     int button;
     unsigned contexts;
@@ -88,6 +102,7 @@ struct binding {
     const char *help;
     const struct wheel *wheel;
     const char *badge;
+    SDL_Keycode hold_key;
 };
 
 static const struct binding bindings[] = {
@@ -95,7 +110,9 @@ static const struct binding bindings[] = {
      * items, R2 time passing, L1 and R1 the stairs, Options the game. */
     { B_CROSS,    C_MAP, SDLK_RETURN, "Look",
       "look at a place; again to travel there" },
-    { B_SQUARE,   C_MAP, EXPLORE_KEY, "Explore", "explore until something comes up" },
+    { B_SQUARE,   C_MAP, EXPLORE_KEY, "Explore",
+      "explore until something comes up; hold: fast",
+      NULL, NULL, PAD_CONTROL_KEY(EXPLORE_KEY) },
     { B_TRIANGLE, C_MAP, SEARCH_KEY, "Search", "search for secrets (hold: keep on)" },
     { B_L2,       C_MAP, INVENTORY_KEY, "Inventory", "the item wheel; let go: your inventory",
       &item_wheel },
@@ -104,6 +121,9 @@ static const struct binding bindings[] = {
     { B_L1,       C_MAP, ASCEND_KEY, "Stairs", "stairs up; hold: lock the stick to diagonals",
       NULL, "L1 R1" },
     { B_R1,       C_MAP, DESCEND_KEY, NULL, "travel to the stairs down" },
+    /* The hint is the mode, "Run: on" or "Run: off" (ps5main.c). */
+    { B_L3,       C_MAP, 0, "Run: off",
+      "run mode on/off: the stick and D-pad run" },
     { B_OPTIONS,  C_MAP, PAD_MENU_KEY, "Menu",
       "the game: save, quit, settings, feats" },
     { B_TOUCHPAD, C_MAP, MESSAGE_ARCHIVE_KEY, NULL, "the messages so far" },
